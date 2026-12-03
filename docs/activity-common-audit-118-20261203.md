@@ -47,6 +47,7 @@
 - Profile: DB/task名、Test/Production別GPS options、距離/filter値、表示単位/formatter、初期設定、機能提供条件。現在のrequestとpersistenceの差を省略しない。
 - Binding: kind/id/generation/startedAt/DB/profile versionを開始時に固定。設定変更は従来の「次のSTART」とRUN中変更可能機能を区別し、既存running snapshotへ新しい必須fieldを追加しない。
 - Ports: storageはDB instanceに固定。Runningの`database()`直参照はfacadeの既定値としてのみ残す。voice/goal/diagnostic hooksは既存実装を呼び、分類別の別アルゴリズムを新設しない。
+- 距離policyは保存だけでなく派生計算まで注入する。`domain/run-notices.ts/history-groups.ts/paged-analysis.ts/recovery-analysis.ts/review.ts/pages.ts`、`utils/pace-analysis.ts/run-recovery.ts/run-analysis-export.ts`等の`effectiveRun`系呼出を移行チェック対象にする。Cyclingの54km/hが保存時には有効でも、分析/ラップ/グループ/ExportでRunning既定12.5m/sに戻って消えないことをgolden試験で確認する。
 - DiagnosticsやPACE等の非同期後処理はdurable GPS lease解放後に実行する必要があるものを明示。SQL成功後の音声失敗を保存失敗にしない。旧世代receiptと新RUNを混ぜない。
 - #118では既存提供範囲の動作を変えずfactoryへ移す。#119で同じshared functionsの提供範囲を増やす。「利用可能な全実装」と「将来Issueだけ」の区別を保つ。未提供機能の除外承認を前提にしない。
 
