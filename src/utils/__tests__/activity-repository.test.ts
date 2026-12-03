@@ -2,16 +2,17 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createActivityRepository } from '@/repositories/activity-repository';
 import { SqliteStore, type SqlConnection } from '@/repositories/sqlite-store';
+import { RUNNING_PROFILE, CYCLING_PROFILE, GENERIC_PROFILE } from '@/domain/measurement-profile';
 const start = 1800000000000;
-function fixture() {
+function fixture(profile = RUNNING_PROFILE) {
   const native = new DatabaseSync(':memory:'); let failing = false;
   const connection: SqlConnection = {
     execAsync: async sql => { native.exec(sql); },
     runAsync: async (sql, ...params) => { if (failing && sql.startsWith('INSERT INTO gps_points')) throw Error('synthetic disk failure'); return native.prepare(sql).run(...params); },
     getAllAsync: async <T,>(sql: string, ...params: (string | number | null)[]) => native.prepare(sql).all(...params) as T[],
   };
-  const store = new SqliteStore(connection);
-  return { native, store, repository: createActivityRepository(async () => store), fail: (value: boolean) => { failing = value; } };
+  const store = new SqliteStore(connection, profile.distance);
+  return { native, store, repository: createActivityRepository(async () => store, { profile }), fail: (value: boolean) => { failing = value; } };
 }
 const seed = () => ({ id: 'same-id', startedAt: new Date(start).toISOString(), createdAt: new Date(start).toISOString(),
   updatedAt: new Date(start).toISOString(), distanceMeters: 0, points: [], events: [], features: { autoStop: false, break: true } });
@@ -44,4 +45,28 @@ test('one instance checkpoint failure retains its RAM and does not block another
     expect((await a.repository.getActiveRun())?.points).toHaveLength(2);
     a.fail(false); await a.repository.flushCheckpoint(); expect((await a.store.getDraft())?.points).toHaveLength(2);
   } finally { a.native.close(); b.native.close(); }
+});
+test('profile applies to live and final distances while Running retains its original speed cap', async () => {
+  const running = fixture(), cycling = fixture(CYCLING_PROFILE);
+  try {
+    for (const f of [running, cycling]) {
+      await f.repository.createActiveRun(seed());
+      await f.repository.appendActiveObservations(raws(20)); await f.repository.flushCheckpoint();
+      await f.repository.prepareFinish(new Date(start + 6000).toISOString());
+      await f.repository.finishActiveRun(new Date(start + 6000).toISOString());
+    }
+    expect((await running.store.getRun('same-id'))?.distanceMeters).toBe(0);
+    expect((await cycling.store.getRun('same-id'))?.distanceMeters).toBeCloseTo(100, 0);
+    expect((await cycling.store.summaries())[0].effective_distance).toBeCloseTo(100, 0);
+  } finally { running.native.close(); cycling.native.close(); }
+});
+test('create is atomic within a fixed store and generic never opens a history store', async () => {
+  const f = fixture();
+  try {
+    const results = await Promise.allSettled([f.repository.createActiveRun(seed()), f.repository.createActiveRun({ ...seed(), id: 'competing' })]);
+    expect(results.map(r => r.status)).toEqual(['fulfilled', 'rejected']);
+    expect((await f.repository.getActiveRun())?.id).toBe('same-id');
+    const open = jest.fn(); expect(() => createActivityRepository(open, { profile: GENERIC_PROFILE })).toThrow('保存できません');
+    expect(open).not.toHaveBeenCalled();
+  } finally { f.native.close(); }
 });

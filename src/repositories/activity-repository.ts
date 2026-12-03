@@ -6,7 +6,8 @@ import { validateSnapshot } from './sqlite-backup';
 
 import { isTrashedRun, TrashedRun, TRASH_RETENTION_MS } from '@/utils/run-trash';
 import { ActiveRun, LocationPoint, RunRecord, RunState } from '@/types/run';
-import { detectStop, timeModel, effectiveDistance, recordDiagnostic, stateOf, stopIntervals, transition } from '@/utils/run-model';
+import { detectStop as evaluateStop, timeModel, effectiveDistance as calculateEffectiveDistance, recordDiagnostic, stateOf, stopIntervals, transition } from '@/utils/run-model';
+import { RUNNING_PROFILE, type MeasurementProfile } from '@/domain/measurement-profile';
 import { validateRuns } from '@/utils/run-backup';
 import { GpsObservationSession, incrementObservationCount, RawLocationObservation, ObservationAdmission } from '@/utils/gps-observation';
 import { validPaceState, segmentReached, safelyAdvancePaceWorkout } from '@/domain/pace-workout';
@@ -18,8 +19,15 @@ import type { DetectorJournal } from '@/services/detector-journal';
 
 
 /** Each fixed store owns independent RAM, queue and checkpoints. No selected-kind global. */
-export function createActivityRepository(database: () => Promise<SqliteStore>, options: { journal?: typeof DetectorJournal } = {}) {
+export function createActivityRepository(database: () => Promise<SqliteStore>, options: {
+  journal?: typeof DetectorJournal; profile?: MeasurementProfile; validateActive?: (run: ActiveRun) => void;
+} = {}) {
   const journal = options.journal;
+  const profile = options.profile ?? RUNNING_PROFILE;
+  if (!profile.features.history || !profile.databaseName) throw Error('この用途は運動履歴を保存できません');
+  const effectiveDistance = (run: Parameters<typeof calculateEffectiveDistance>[0]) => calculateEffectiveDistance(run, profile.distance);
+  const detectStop = (run: ActiveRun, point: LocationPoint, source: Parameters<typeof evaluateStop>[2], window?: LocationPoint[]) =>
+    evaluateStop(run, point, source, window, profile.distance.maxSpeedMetersPerSecond);
 let operationQueue: Promise<unknown> = Promise.resolve();
 let observationSession: { active: ActiveRun; observation: GpsObservationSession; needsCheckpoint: boolean; latency: StopLatencyTracker } | null = null;
 let pendingFinish: ActiveRun | null = null;
@@ -50,6 +58,12 @@ function serialized<T>(operation: () => Promise<T>): Promise<T> {
   const result = operationQueue.then(operation, operation);
   operationQueue = result.then(() => undefined, () => undefined);
   return result;
+}
+
+async function persistActiveRun(run: ActiveRun) {
+  options.validateActive?.(run);
+  await checkpoints.flush(); await (await database()).saveDraft(run);
+  journal?.boundary('SAVE_OR_RESTORE', run, true); observationSession = null; pendingFinish = null;
 }
 
 const RunRepository = {
@@ -136,12 +150,22 @@ const RunRepository = {
       if (!stored) return null;
       const run = stored as ActiveRun;
       if (!run || typeof run.id !== 'string' || !Array.isArray(run.points)) throw new Error('計測中の記録を読み込めませんでした。新規計測を開始せず確認してください');
+      options.validateActive?.(run);
       return run;
     });
   },
 
   saveActiveRun(run: ActiveRun): Promise<void> {
-    return serialized(async () => { await checkpoints.flush(); await (await database()).saveDraft(run); journal?.boundary('SAVE_OR_RESTORE', run, true); observationSession = null; pendingFinish = null; });
+    return serialized(() => persistActiveRun(run));
+  },
+  createActiveRun(run: ActiveRun): Promise<ActiveRun> {
+    return serialized(async () => {
+      if (pendingFinish || observationSession || await (await database()).getDraft()) throw Error('未終了記録があります');
+      await persistActiveRun(run); return run;
+    });
+  },
+  latestObservationPoint(): LocationPoint | null {
+    const point = observationSession?.observation.latestPoint; return point ? { ...point } : null;
   },
 
   updateFinishGoal(runId: string, goal: FinishGoal, autoEnabled: boolean): Promise<ActiveRun> {
@@ -183,6 +207,7 @@ const RunRepository = {
         const stored = await (await database()).getDraft();
         if (!stored) return null;
         const active: ActiveRun = stored;
+        options.validateActive?.(active);
         const counts = { ...(active.diagnostics?.counts ?? {}) };
         incrementObservationCount(counts, 'SEGMENTS');
         active.diagnostics = { ...active.diagnostics, entries: active.diagnostics?.entries ?? [], processed: active.diagnostics?.processed ?? 0, counts };
