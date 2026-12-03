@@ -94,6 +94,6 @@ test('repository without a diagnostic journal does not add Native pipeline/check
     await f.repository.createActiveRun(seed());
     await f.repository.appendActiveObservations(raws(3)); await f.repository.flushCheckpoint();
     expect(diagnosticLog).not.toHaveBeenCalled();
-    expect((await f.repository.getActiveRun())?.diagnostics?.counts.SEGMENTS).toBeUndefined();
+    expect((await f.repository.getActiveRun())?.diagnostics?.counts.GPS_OBS_SEGMENTS).toBeUndefined();
   } finally { f.native.close(); }
 });
