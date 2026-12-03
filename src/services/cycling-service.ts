@@ -1,5 +1,3 @@
-import * as Location from 'expo-location';
-import * as TaskManager from 'expo-task-manager';
 import * as Crypto from 'expo-crypto';
 import { CYCLING_PROFILE } from '@/domain/measurement-profile';
 import { CyclingRepository } from '@/repositories/cycling-repository';
@@ -8,20 +6,15 @@ import { TopSettingsRepository } from '@/repositories/top-settings';
 import { CYCLING_LOCATION_TASK_NAME } from '@/tasks/cycling-location-task';
 import { MeasurementSessions, measurementOwnershipAvailable } from './measurement-sessions';
 import { CyclingVoice } from './cycling-voice';
+import { createActivityGps } from './activity-gps';
 import type { CyclingDraft } from '@/repositories/cycling-recorder';
 import type { RunRecord } from '@/types/run';
 
 let starting: Promise<CyclingDraft> | null = null;
 let stopping: Promise<RunRecord | null> | null = null;
 let lastSaved: RunRecord | null = null;
-const options: Location.LocationTaskOptions = {
-  accuracy: Location.Accuracy.High, timeInterval: CYCLING_PROFILE.requestIntervalMs, distanceInterval: 0,
-  deferredUpdatesDistance: 0, deferredUpdatesInterval: 0, pausesUpdatesAutomatically: false,
-  activityType: Location.ActivityType.Fitness, showsBackgroundLocationIndicator: true,
-  foregroundService: { notificationTitle: 'RunJourneyでサイクリングを記録中', notificationBody: '画面をOFFにしても位置情報を記録します',
-    notificationColor: '#E85D2A', killServiceOnDestroy: false },
-};
-async function startGps() { await Location.startLocationUpdatesAsync(CYCLING_LOCATION_TASK_NAME, options); }
+const gps = createActivityGps(CYCLING_PROFILE, CYCLING_LOCATION_TASK_NAME);
+async function startGps() { if (await gps.shouldRefresh(false)) await gps.start(false); }
 export const CyclingService = {
   start(): Promise<CyclingDraft> {
     if (starting) return starting;
@@ -29,10 +22,8 @@ export const CyclingService = {
       if (!measurementOwnershipAvailable()) throw Error('このAPKはサイクリング計測に未対応です');
       const top = await TopSettingsRepository.get();
       if (!top.assistantEnabled) throw Error('運動アシスタントをONにしてください');
-      if (!(await TaskManager.isAvailableAsync()) || !(await Location.isBackgroundLocationAvailableAsync())) throw Error('バックグラウンドGPSを使用できません');
-      if (!(await Location.hasServicesEnabledAsync())) throw Error('端末の位置情報をONにしてください');
-      if ((await Location.requestForegroundPermissionsAsync()).status !== Location.PermissionStatus.GRANTED
-        || (await Location.requestBackgroundPermissionsAsync()).status !== Location.PermissionStatus.GRANTED) throw Error('画面OFF中の記録には位置情報を「常に許可」にしてください');
+      await gps.assertAvailable();
+      await gps.requestPermissions();
       const owner = await MeasurementSessions.forStart('cycling');
       let active = await CyclingRepository.getActive();
       if (active?.endedAt) throw Error('終了したサイクリングの保存を再試行してください');
@@ -53,8 +44,7 @@ export const CyclingService = {
     if (!measurementOwnershipAvailable()) throw Error('サイクリングに対応するTest APKが必要です');
     const active = await CyclingRepository.getActive(); if (!active || active.endedAt) return active;
     await MeasurementSessions.activate(await MeasurementSessions.ensure('cycling', active.id, Date.parse(active.startedAt)));
-    const foreground = await Location.getForegroundPermissionsAsync(), background = await Location.getBackgroundPermissionsAsync();
-    if (foreground.status !== Location.PermissionStatus.GRANTED || background.status !== Location.PermissionStatus.GRANTED) throw Error('未終了記録を保持しています。GPS権限を確認してください');
+    if (!(await gps.canRestore())) throw Error('未終了記録を保持しています。GPS権限を確認してください');
     await startGps(); void CyclingVoice.update(active).catch(() => undefined); return active;
   },
   async pause(paused: boolean) {
@@ -74,7 +64,7 @@ export const CyclingService = {
       if (!frozen) {
         if (lastSaved?.id !== owner.sessionId) throw Error('未終了記録を確認できません。所有権を保持しています');
       }
-      if (await Location.hasStartedLocationUpdatesAsync(CYCLING_LOCATION_TASK_NAME)) await Location.stopLocationUpdatesAsync(CYCLING_LOCATION_TASK_NAME);
+      await gps.stop();
       if (frozen) {
         lastSaved = await CyclingRepository.finish();
         // Audio failure cannot roll back committed history or block normal GPS shutdown.
