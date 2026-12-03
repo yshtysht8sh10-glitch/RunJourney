@@ -3,6 +3,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { createActivityRepository } from '@/repositories/activity-repository';
 import { SqliteStore, type SqlConnection } from '@/repositories/sqlite-store';
 import { RUNNING_PROFILE, CYCLING_PROFILE, GENERIC_PROFILE } from '@/domain/measurement-profile';
+import { diagnosticLog } from '@/services/diagnostic-log';
+jest.mock('@/services/diagnostic-log', () => ({ diagnosticLog: jest.fn() }));
 const start = 1800000000000;
 function fixture(profile = RUNNING_PROFILE) {
   const native = new DatabaseSync(':memory:'); let failing = false;
@@ -68,5 +70,30 @@ test('create is atomic within a fixed store and generic never opens a history st
     expect((await f.repository.getActiveRun())?.id).toBe('same-id');
     const open = jest.fn(); expect(() => createActivityRepository(open, { profile: GENERIC_PROFILE })).toThrow('保存できません');
     expect(open).not.toHaveBeenCalled();
+  } finally { f.native.close(); }
+});
+test('cold persisted drafts are validated before STOP, points, transition or diagnostic writes', async () => {
+  const f = fixture();
+  try {
+    await f.store.saveDraft(seed()); const original = JSON.stringify(await f.store.snapshot());
+    const repository = createActivityRepository(async () => f.store, { validateActive: () => { throw Error('unsupported active metadata'); } });
+    await expect(repository.prepareFinish(new Date(start + 6000).toISOString())).rejects.toThrow('unsupported active');
+    await expect(repository.appendActivePoints(raws(3))).rejects.toThrow('unsupported active');
+    await expect(repository.transition('BREAK', start + 6000)).rejects.toThrow('unsupported active');
+    await expect(repository.finishActiveRun(new Date(start + 6000).toISOString())).rejects.toThrow('unsupported active');
+    await expect(repository.diagnosticError()).rejects.toThrow('unsupported active');
+    const snapshot = await f.store.snapshot();
+    expect(() => repository.restoreSnapshot(snapshot)).toThrow('unsupported active');
+    await expect(repository.clearActiveRun()).rejects.toThrow('unsupported active');
+    expect(JSON.stringify(await f.store.snapshot())).toBe(original);
+  } finally { f.native.close(); }
+});
+test('repository without a diagnostic journal does not add Native pipeline/checkpoint traffic', async () => {
+  const f = fixture(CYCLING_PROFILE); jest.mocked(diagnosticLog).mockClear();
+  try {
+    await f.repository.createActiveRun(seed());
+    await f.repository.appendActiveObservations(raws(3)); await f.repository.flushCheckpoint();
+    expect(diagnosticLog).not.toHaveBeenCalled();
+    expect((await f.repository.getActiveRun())?.diagnostics?.counts.SEGMENTS).toBeUndefined();
   } finally { f.native.close(); }
 });

@@ -34,16 +34,18 @@ let pendingFinish: ActiveRun | null = null;
 const checkpoints = new LatestCheckpoint<ActiveRun>(async active => {
   const startedAt = Date.now();
   try {
+    options.validateActive?.(active);
     await (await database()).saveDraft(active);
-    diagnosticLog('STOP_CHECKPOINT', active.id + ':checkpoint:' + startedAt, 'COMPLETED', { runId: active.id, startedAt, finishedAt: Date.now(), durationMs: Date.now() - startedAt, sampleAt: active.detector?.last?.timestamp, pointCount: active.points.length });
+    if (journal) diagnosticLog('STOP_CHECKPOINT', active.id + ':checkpoint:' + startedAt, 'COMPLETED', { runId: active.id, startedAt, finishedAt: Date.now(), durationMs: Date.now() - startedAt, sampleAt: active.detector?.last?.timestamp, pointCount: active.points.length });
   } catch (error) {
     if (observationSession?.active.id === active.id) observationSession.needsCheckpoint = true;
-    diagnosticLog('STOP_CHECKPOINT', active.id + ':checkpoint:' + startedAt, 'FAILED', { runId: active.id, durationMs: Date.now() - startedAt });
+    if (journal) diagnosticLog('STOP_CHECKPOINT', active.id + ':checkpoint:' + startedAt, 'FAILED', { runId: active.id, durationMs: Date.now() - startedAt });
     throw error;
   }
 }, error => console.warn('GPS checkpoint failed; RAM snapshot retained for retry', error));
 
 function flushObservation(active: ActiveRun, endMs: number): ActiveRun {
+  options.validateActive?.(active);
   const pending = observationSession?.observation.latestPoint;
   if (!pending || pending.timestamp > endMs || !observationSession!.observation.gate.accept(pending.timestamp, true)) return active;
   journal?.flush(pending.timestamp);
@@ -58,6 +60,12 @@ function serialized<T>(operation: () => Promise<T>): Promise<T> {
   const result = operationQueue.then(operation, operation);
   operationQueue = result.then(() => undefined, () => undefined);
   return result;
+}
+
+async function readDraft(opened?: SqliteStore) {
+  const run = await (opened ?? await database()).getDraft();
+  if (run) options.validateActive?.(run);
+  return run;
 }
 
 async function persistActiveRun(run: ActiveRun) {
@@ -77,7 +85,8 @@ const RunRepository = {
     return serialized(async () => (await database()).pruneDiagnostics(before));
   },
   restoreSnapshot(snapshot: SqlSnapshot) {
-    validateSnapshot(snapshot); const copy: SqlSnapshot = JSON.parse(JSON.stringify(snapshot));
+    validateSnapshot(snapshot); if (snapshot.draft) options.validateActive?.(snapshot.draft);
+    const copy: SqlSnapshot = JSON.parse(JSON.stringify(snapshot));
     return serialized(async () => (await database()).restore(copy));
   },
   getBackupRuns(): Promise<RunRecord[]> { return serialized(async () => (await database()).list(true)); },
@@ -133,9 +142,10 @@ const RunRepository = {
   },
   diagnosticError(): Promise<void> {
     return serialized(async () => {
-      const stored = await (await database()).getDraft();
+      const stored = await readDraft();
       if (!stored) return;
       const run: ActiveRun = observationSession?.active ?? stored;
+      options.validateActive?.(run);
       if (!run.diagnostics) return;
       run.diagnostics.counts.TASK_ERROR = (run.diagnostics.counts.TASK_ERROR ?? 0) + 1;
       await (await database()).saveDraft(run);
@@ -144,9 +154,9 @@ const RunRepository = {
 
   getActiveRun(): Promise<ActiveRun | null> {
     return serialized(async () => {
-      if (pendingFinish) return pendingFinish;
-      if (observationSession) return observationSession.active;
-      const stored = await (await database()).getDraft();
+      if (pendingFinish) { options.validateActive?.(pendingFinish); return pendingFinish; }
+      if (observationSession) { options.validateActive?.(observationSession.active); return observationSession.active; }
+      const stored = await readDraft();
       if (!stored) return null;
       const run = stored as ActiveRun;
       if (!run || typeof run.id !== 'string' || !Array.isArray(run.points)) throw new Error('計測中の記録を読み込めませんでした。新規計測を開始せず確認してください');
@@ -160,7 +170,7 @@ const RunRepository = {
   },
   createActiveRun(run: ActiveRun): Promise<ActiveRun> {
     return serialized(async () => {
-      if (pendingFinish || observationSession || await (await database()).getDraft()) throw Error('未終了記録があります');
+      if (pendingFinish || observationSession || await readDraft()) throw Error('未終了記録があります');
       await persistActiveRun(run); return run;
     });
   },
@@ -172,8 +182,9 @@ const RunRepository = {
     return serialized(async () => {
       await checkpoints.flush();
       const db = await database();
-      const active = pendingFinish ?? observationSession?.active ?? await db.getDraft();
+      const active = pendingFinish ?? observationSession?.active ?? await readDraft(db);
       if (!active || active.id !== runId || active.endedAt) throw new Error('終了処理が始まっています。履歴を確認してください。');
+      options.validateActive?.(active);
       if (!validFinishGoal(goal) || typeof autoEnabled !== 'boolean') throw new Error('距離0.1〜200km、時間1〜2880分で指定してください');
       if ((active.goalChanges?.length ?? 0) >= 256) throw new Error('このRUNの目標変更上限256回に達しました');
       const at = Date.now();
@@ -194,7 +205,7 @@ const RunRepository = {
   },
 
   clearActiveRun(): Promise<void> {
-    return serialized(async () => { await checkpoints.flush(); journal?.stop(); observationSession = null; pendingFinish = null; return database().then(db => db.clearDraft()); });
+    return serialized(async () => { await checkpoints.flush(); if (options.validateActive) await readDraft(); journal?.stop(); observationSession = null; pendingFinish = null; return database().then(db => db.clearDraft()); });
   },
 
   /** Test PoC entry point: RAM observations, shared detector, throttled GPS/storage. */
@@ -204,17 +215,18 @@ const RunRepository = {
       const enteredAt = Date.now();
       if (pendingFinish) return pendingFinish;
       if (!observationSession) {
-        const stored = await (await database()).getDraft();
+        const stored = await readDraft();
         if (!stored) return null;
         const active: ActiveRun = stored;
         options.validateActive?.(active);
         const counts = { ...(active.diagnostics?.counts ?? {}) };
-        incrementObservationCount(counts, 'SEGMENTS');
+        if (journal) incrementObservationCount(counts, 'SEGMENTS');
         active.diagnostics = { ...active.diagnostics, entries: active.diagnostics?.entries ?? [], processed: active.diagnostics?.processed ?? 0, counts };
         observationSession = { active, observation: new GpsObservationSession(active.points.at(-1)?.timestamp, counts.GPS_OBS_LAST_TIMESTAMP), needsCheckpoint: false, latency: new StopLatencyTracker() };
         journal?.begin(active, active.points.at(-1)?.timestamp, counts.GPS_OBS_LAST_TIMESTAMP);
       }
       let active = observationSession.active;
+      options.validateActive?.(active);
         if (active.endedAt) return active;
       const previousEventCount = active.events?.length ?? 0;
       const counts = { ...active.diagnostics!.counts };
@@ -230,7 +242,7 @@ const RunRepository = {
         active = detectStop(active, point, 'live-observation', window);
         journal?.output(input, active);
         const entry = active.diagnostics?.entries.at(-1);
-        if (entry?.timestamp === point.timestamp && active.diagnostics) {
+        if (journal && entry?.timestamp === point.timestamp && active.diagnostics) {
           const annotated = observationSession.latency.annotate(active.id, entry, { callbackAt: receivedAt, submittedAt, enteredAt, evaluatedAt, finishedAt: Date.now() });
           active = { ...active, diagnostics: { ...active.diagnostics, entries: [...active.diagnostics.entries.slice(0, -1), annotated], trace: active.diagnostics.trace?.map(e => e === entry ? annotated : e) } };
           diagnosticLog('STOP_PIPELINE', `${active.id}:sample:${point.timestamp}`, annotated.decision,
@@ -272,7 +284,7 @@ const RunRepository = {
   appendActivePoints(points: LocationPoint[]): Promise<ActiveRun | null> {
     return serialized(async () => {
       if (pendingFinish) return pendingFinish;
-      const stored = await (await database()).getDraft();
+      const stored = await readDraft();
       if (!stored) return null;
 
       let active = stored as ActiveRun;
@@ -298,7 +310,7 @@ const RunRepository = {
     return serialized(async () => {
       await checkpoints.flush();
       if (pendingFinish) return pendingFinish;
-      const stored = await (await database()).getDraft();
+      const stored = await readDraft();
       if (!stored) return null;
       const original: ActiveRun = flushObservation(observationSession?.active ?? stored, timestamp);
       if (original.endedAt) return original;
@@ -317,9 +329,10 @@ const RunRepository = {
   prepareFinish(endedAt: string, automatic = false, expectedId?: string): Promise<ActiveRun | null> {
     return serialized(async () => {
       await checkpoints.flush();
-      const stored = await (await database()).getDraft();
+      const stored = await readDraft();
       if (!stored || expectedId && stored.id !== expectedId) return null;
       const draft = pendingFinish ?? observationSession?.active ?? stored;
+      options.validateActive?.(draft);
       if (draft.endedAt) { await (await database()).saveDraft(draft); return draft; }
       const now = Date.parse(endedAt);
       const active = flushObservation(draft, now);
@@ -340,10 +353,11 @@ const RunRepository = {
   finishActiveRun(endedAt: string): Promise<RunRecord | null> {
     return serialized(async () => {
       await checkpoints.flush();
-      const stored = await (await database()).getDraft();
+      const stored = await readDraft();
       if (!stored) return null;
 
       const draft: ActiveRun = pendingFinish ?? observationSession?.active ?? stored;
+      options.validateActive?.(draft);
       endedAt = draft.endedAt ?? endedAt;
       const active = safelyAdvancePaceWorkout(flushObservation(draft, Date.parse(endedAt)), Date.parse(endedAt), true);
       const record: RunRecord = {
