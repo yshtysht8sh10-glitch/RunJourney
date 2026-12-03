@@ -82,3 +82,23 @@
 - v40は候補であり未予約・未ビルド。12月3日時点のEAS枠/他のversionCodeをリリース時に確認。v39限定のローカルビルド/更新許可を流用しない。
 
 現時点: 監査・計画作成。製品実装、自動テスト再実行、端末操作、main統合、Issue Close、Test v40作成は未実施。
+
+## 独立設計レビュー補足（a48fec4、Phase A限定APPROVEDのMinor対応）
+
+- `repositories/history-display.ts: createHistoryDisplaySettings(store,key)` と `historyElapsed` は既に共有可能なfactory/純関数。Cyclingは現時点で切替UIを提供していない。既存factoryを再利用し、Running初期timestamps・元日時不変・種目別store/keyを維持する。
+- 音声追跡・出力も#119対象に含める。`services/compact-voice-log.ts`、`domain/voice-log.ts`、`services/run-export.ts: exportVoiceLog`、`components/compact-voice-diagnostics.tsx`とRunning診断画面を共通contextへ接続する。ログ取得/フィルタ/共有の対象kindを固定し、片方の音声履歴を他方として表示しない。
+- PACE/目標/復元/グループの内部で呼ぶ`effectiveRun`・movement inference・品質/補間処理までpolicyを到達させる。保存距離だけの比較では不十分。`pace-workout.ts`の設定検証は現状120〜1800秒/km等のRunning範囲を持つため、Cyclingでの適用範囲はprofileで分け、Runningの検証を一括で緩めない。旧保存値の読取互換も試験する。
+- Test専用Native診断の接続対象は`modules/run-announcer/android/src/main/java/app/runjourney/announcer/`の`SensorDiagnostics/SensorReadiness/SensorJournal/SensorTiming`、`RunMarkerService/MarkerAcceptance/MarkerAcknowledgement/MarkerLog`、`DiagnosticFeedback/DiagnosticAudit`。既存ファイル・鍵・seal・ACKを保全して用途識別を接続する。
+
+既存focused suiteとの対応（`src/utils/__tests__/`、列挙は追加試験の代替ではない）:
+
+|移行/機能|再利用する既存試験|
+|---|---|
+|B1 GPS/profile|gps-observation、activity-distance-policy、running-session-routing、cycling-service|
+|B2 recorder/STOP/復旧|stop-service、cycling-recorder、measurement-sessions、measurement-recovery-runtime、measurement-input-buffer、measurement-ownership、run-recovery|
+|B3 settings/history/backup|history-display、history-groups、history-groups-ui、run-backup、native-cloud-sync、backup-upload。同ID/同keyの2DB対照を追加|
+|B4/C1 voice/goal/PACE|pace-workout、pace-workout-persistence、pace-periodic、pace-periodic-voice、pace-quality-baseline、finish-goal、run-goal-change、goal-cues、goal-cue-integration、compact-voice-log、voice-recovery|
+|#117/map/UI|route-preview、route-map-html、route-map-ui、run-screen、history-ui。旧map両値/点なし/tiles通信0を追加|
+|Native/診断|既存MeasurementOwnership/MeasurementVoiceBinding、periodic queue/ledger、SensorJournal/SensorTiming、MarkerAcceptance/DiagnosticFeedback系JUnit。実センサー・物理押下・聴取は別受入|
+
+固定a48fec4はCritical/Majorなし、独立承認は設計方針のみ。上記補足後のHEADと製品実装・実機受入を混同せず、PMへ実装承認を求める。
