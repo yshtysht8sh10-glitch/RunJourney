@@ -14,6 +14,7 @@ import { AdaptiveAudio } from '@/services/adaptive-audio';
 import { FinishClock } from '@/services/finish-clock';
 import { SensorDiagnostics } from '@/services/sensor-diagnostics';
 jest.mock('@/services/measurement-sessions',()=>({measurementOwnershipAvailable:()=>false,MeasurementSessions:{}}));
+jest.mock('expo-crypto',()=>({randomUUID:()=> 'same-id'}));
 function fixture(profile:MeasurementProfile) {
   const native = new DatabaseSync(':memory:');
   const connection:SqlConnection={execAsync:async sql=>{native.exec(sql);},
@@ -30,6 +31,18 @@ function fixture(profile:MeasurementProfile) {
   return {native,store,repository,dependencies,service:createActivityService(dependencies)};
 }
 const seed=()=>({id:'same-id',startedAt:new Date(Date.now()-60000).toISOString(),createdAt:'',updatedAt:'',distanceMeters:0,points:[]});
+
+test('fresh START does not overwrite a same-ID draft committed during settings I/O',async()=>{
+ const f=fixture(RUNNING_PROFILE);
+ const preserved={...seed(),features:{autoStop:true,break:true},finishGoal:{kind:'time' as const,activeMs:600000}};
+ const settings=jest.spyOn(f.dependencies.finishSettings,'get').mockImplementationOnce(async()=>{
+  await f.repository.saveActiveRun(preserved);return {kind:'manual'};
+ });
+ try{
+  await expect(f.service.startRun()).rejects.toThrow('未終了記録');
+  expect(await f.store.getDraft()).toEqual(preserved);
+ }finally{settings.mockRestore();f.native.close();}
+});
 
 test('same-ID services isolate STOP failure/retry, listeners and committed history',async()=>{
  const a=fixture(RUNNING_PROFILE),b=fixture(CYCLING_PROFILE);
