@@ -143,6 +143,7 @@ const VoiceAnnouncement = {
   },
   async setEnabled(enabled: boolean, activeRun: ActiveRun | null): Promise<void> {
     await voiceStoragePort.setItem(SETTING_KEY, enabled ? 'on' : 'off');
+    committedPreference = { revision: (committedPreference?.revision ?? 0) + 1, value: enabled };
     if(!enabled)periodicCancellationEpoch++;
     if(!enabled)cancelPending(activeRun?.id,'PERIODIC_DISABLED','FIVE_MINUTES');
     if (periodicPreference) periodicPreference.value = enabled;
@@ -237,6 +238,7 @@ let hintSession = { runId: '', active: false, lastAt: -Infinity, detectedAt: 0, 
 let pendingGuidance: { run: ActiveRun; stateOnly: boolean } | undefined;
 let periodicPreference: { runId: string; value: boolean } | undefined;
 let periodicCancellationEpoch = 0;
+let committedPreference: {revision:number;value:boolean}|undefined;
 const finishedRuns = new Set<string>();
 const pendingNotices = new Map<string,{runId:string;expiresAt:number;notice:Record<string,unknown>}>();
 function rememberNotice(id:string){sentNotices.add(id);if(sentNotices.size>2048)sentNotices.delete(sentNotices.values().next().value!);}
@@ -261,7 +263,14 @@ async function updateGuidance(run: ActiveRun, stateOnly: boolean) {
   const periodicEpoch = periodicCancellationEpoch;
   if (run.endedAt || finishedRuns.has(run.id)) return;
   const native = voiceNativePort();
-  if (periodicPreference?.runId !== run.id) periodicPreference = { runId: run.id, value: await VoiceAnnouncement.enabled() };
+  if (periodicPreference?.runId !== run.id) {
+    const revision = committedPreference?.revision ?? 0;
+    const stored = await VoiceAnnouncement.enabled();
+    // A cold read can complete after a newer durable UI write. Never let the
+    // stale result overwrite that write's in-memory preference.
+    periodicPreference = { runId: run.id, value: revision === (committedPreference?.revision ?? 0)
+      ? stored : committedPreference!.value };
+  }
   const periodic = periodicPreference.value;
   const clockSettings = await voiceClockPort.get();
   // Preference I/O may queue behind a long GPS checkpoint. Evaluate freshness
