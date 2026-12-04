@@ -3,6 +3,7 @@ import { analyzePoints } from '../utils/pace-analysis';
 import { inferMovement, usableObservation } from '../utils/movement-inference';
 import { stateOf, timeModel } from '../utils/run-model';
 import { spokenDuration, savingsSeconds } from './voice-guidance';
+import type { DistancePolicy } from './measurement-profile';
 
 export type PaceStatus = 'FAST' | 'ON_TARGET' | 'SLOW' | 'UNKNOWN';
 export type PaceSegment = {
@@ -133,7 +134,7 @@ export function safePaceMetadata(value: unknown): PaceWorkoutState | undefined {
 }
 
 /** Bounded 30s persisted-GPS window; no new correction or distance algorithm. */
-export function windowPace(points: LocationPoint[], now: number, resumedAt: number) {
+export function windowPace(points: LocationPoint[], now: number, resumedAt: number, policy?: DistancePolicy) {
   const window: LocationPoint[] = [];
   for (let i = points.length - 1; i >= 0 && window.length < 64; i--) {
     const p = points[i];
@@ -145,17 +146,17 @@ export function windowPace(points: LocationPoint[], now: number, resumedAt: numb
   if (!window.every(usableObservation)) return { pace: null, reason: 'GPS_QUALITY' as UnknownReason };
   if (window.slice(1).some((p, i) => p.timestamp <= window[i].timestamp || p.timestamp - window[i].timestamp > 10_000))
     return { pace: null, reason: 'GAP' as UnknownReason };
-  const movement = inferMovement(window);
+  const movement = inferMovement(window, policy?.maxSpeedMetersPerSecond);
   if (!movement.moving) return { pace: null, reason: (movement.stationary || movement.summary.coherence < 0.7 ? 'STATIONARY' : 'GPS_QUALITY') as UnknownReason };
   // A mostly moving 30s window can still contain a stationary tail. Do not call
   // that diluted average a slow running pace while the formal stop is pending.
-  if (!inferMovement(window.slice(-3)).moving) return { pace: null, reason: 'STATIONARY' as UnknownReason };
-  const analysis = analyzePoints(window, window[0].timestamp, window.at(-1)!.timestamp);
+  if (!inferMovement(window.slice(-3), policy?.maxSpeedMetersPerSecond).moving) return { pace: null, reason: 'STATIONARY' as UnknownReason };
+  const analysis = analyzePoints(window, window[0].timestamp, window.at(-1)!.timestamp, policy);
   return { pace: analysis && analysis.distanceMeters >= 20 ? analysis.secondsPerKm : null, reason: 'GPS_QUALITY' as UnknownReason };
 }
 
 /** Pure add-on: callers always catch failures and retain the core GPS record. */
-export function advancePaceWorkout(run: ActiveRun, now: number, force = false, sessionStartedAt = 0): ActiveRun {
+export function advancePaceWorkout(run: ActiveRun, now: number, force = false, sessionStartedAt = 0, policy?: DistancePolicy): ActiveRun {
   const old = run.paceWorkout;
   if (!validPaceState(old) || !Number.isFinite(now) || now < old.evaluatedAt) return run;
   const changed = (run.events?.length ?? 0) !== old.lastEventCount;
@@ -167,7 +168,7 @@ export function advancePaceWorkout(run: ActiveRun, now: number, force = false, s
   const paused = stateOf(run) !== 'RUNNING';
   const lastEvent = run.events?.at(-1);
   const resumedAt = Math.max(sessionStartedAt, Date.parse(run.startedAt), lastEvent?.confirmedAt ?? lastEvent?.timestamp ?? 0);
-  const sample = windowPace(run.points, now, resumedAt);
+  const sample = windowPace(run.points, now, resumedAt, policy);
   // Do not ascribe a delayed callback's entire gap or a stop-crossing interval to its last window.
   const uncertain = paused || changed || now - old.evaluatedAt > 40_000 || sample.pace === null;
   s.currentPace = uncertain ? null : sample.pace;
@@ -202,14 +203,20 @@ export function advancePaceWorkout(run: ActiveRun, now: number, force = false, s
   s.evaluatedAt = now; s.accountedActiveMs = activeMs; s.lastEventCount = run.events?.length ?? 0;
   return { ...run, paceWorkout: s };
 }
+export function createPaceAdvancer(policy?: DistancePolicy) {
 let session: { id: string; startedAt: number } | undefined;
-export function safelyAdvancePaceWorkout(run: ActiveRun, now: number, force = false): ActiveRun {
+return function safelyAdvance(run: ActiveRun, now: number, force = false): ActiveRun {
   try {
     if (!run.paceWorkout) return run;
     if (session?.id !== run.id) session = { id: run.id, startedAt: now };
-    return advancePaceWorkout(run, now, force, session.startedAt);
+    return advancePaceWorkout(run, now, force, session.startedAt, policy);
   }
   catch (error) { console.warn('Pace workout skipped; GPS record retained', error); return run; }
+};
+}
+const defaultPaceAdvancer = createPaceAdvancer();
+export function safelyAdvancePaceWorkout(run: ActiveRun, now: number, force = false): ActiveRun {
+  return defaultPaceAdvancer(run, now, force);
 }
 export function formatWorkoutPace(seconds: number | null) {
   if (seconds === null || !Number.isFinite(seconds)) return '—';

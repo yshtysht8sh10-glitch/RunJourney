@@ -2,6 +2,7 @@ import { ActiveRun } from '@/types/run';
 import { paceAnnouncementMessage, validPaceState } from './pace-workout';
 import { spokenDuration } from './voice-guidance';
 import { paceEvidence } from './pace-evidence';
+import type { DistancePolicy } from './measurement-profile';
 
 /** Speech-only data: never written into the RUN/GPS persistence model. */
 export type PaceSchedule = { version: 1; runId: string; startedAt: number; intervalMs: number; enabled: boolean; configKey: string; targetSecPerKm: number };
@@ -37,7 +38,7 @@ export function paceSchedule(run: ActiveRun): PaceSchedule | undefined {
 /** Produces deterministic, immutable interval values. Native must persist each
  * accepted snapshot before advancing acceptedThrough. No playback baseline is
  * used, so delayed/failed speech cannot move the next interval boundary. */
-export function pacePeriodicSnapshots(run: ActiveRun, now: number, cursor: PacePeriodicCursor): PacePeriodicSnapshot[] {
+export function pacePeriodicSnapshots(run: ActiveRun, now: number, cursor: PacePeriodicCursor, policy?: DistancePolicy): PacePeriodicSnapshot[] {
   const schedule = paceSchedule(run);
   if (!schedule?.enabled || !Number.isFinite(now) || !Number.isSafeInteger(cursor.acceptedThrough) || cursor.acceptedThrough < 0
     || !Number.isFinite(cursor.activeFromMs) || cursor.activeFromMs < schedule.startedAt) return [];
@@ -49,7 +50,7 @@ export function pacePeriodicSnapshots(run: ActiveRun, now: number, cursor: PaceP
   const nextEndAt = schedule.startedAt + (cursor.acceptedThrough + 1) * schedule.intervalMs;
   if (cursor.acceptedThrough >= due || nextEndAt > settledAt || candidateAt !== undefined && candidateAt <= nextEndAt
     || now < nextEndAt + PACE_BOUNDARY_SETTLE_MS && !run.points.some(p => p.timestamp >= nextEndAt && p.timestamp <= now)) return [];
-  const evidence = paceEvidence(run, now, schedule.targetSecPerKm);
+  const evidence = paceEvidence(run, now, schedule.targetSecPerKm, policy);
   const snapshots: PacePeriodicSnapshot[] = [];
   for (let slot = cursor.acceptedThrough + 1; slot <= due && snapshots.length < PACE_PERIODIC_MAX_BATCH; slot++) {
     const endAt = schedule.startedAt + slot * schedule.intervalMs, startAt = endAt - schedule.intervalMs;
