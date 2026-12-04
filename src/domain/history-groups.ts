@@ -1,6 +1,7 @@
 import type { LocationPoint } from '../types/run';
 import type { RunSummary } from './pages';
 import { distanceBetween } from '../utils/distance';
+import type { DistancePolicy } from './measurement-profile';
 export const HISTORY_GROUP_KEY = '@runjourney/history-groups/v1';
 export type HistoryGroup = { id: string; memberIds: string[]; createdAt: string; continuous?: boolean };
 export type GroupMember = { summary: RunSummary; first?: LocationPoint; last?: LocationPoint };
@@ -36,7 +37,8 @@ function usable(p: LocationPoint | undefined) {
   return p && [p.latitude, p.longitude, p.timestamp, p.accuracy].every(Number.isFinite) &&
     Math.abs(p.latitude) <= 90 && Math.abs(p.longitude) <= 180 && p.accuracy! >= 0 && p.accuracy! <= 20;
 }
-export function summarizeGroup(members: GroupMember[], continuous = false) {
+export function summarizeGroup(members: GroupMember[], continuous = false, policy?: DistancePolicy) {
+  const maxSpeed = policy?.maxSpeedMetersPerSecond ?? 12.5;
   if (members.length < 2 || members.length > 20 || new Set(members.map(m => m.summary.id)).size !== members.length) throw Error('異なるRUNを2〜20件選択してください');
   const ordered = [...members].sort((a,b) => Date.parse(a.summary.startedAt) - Date.parse(b.summary.startedAt));
   if (ordered.some(m => m.summary.error || m.summary.trashedAt || !Number.isFinite(Date.parse(m.summary.startedAt)) || !Number.isFinite(Date.parse(m.summary.endedAt)))) throw Error('通常履歴の完了済みRUNだけを選択してください');
@@ -52,13 +54,13 @@ export function summarizeGroup(members: GroupMember[], continuous = false) {
     if (dt <= 0) return unknown('GPS_TIME_REVERSED_OR_ZERO');
     const observedDistance = distanceBetween(a!, b!);
     const observedSpeed = observedDistance / (dt / 1000);
-    if (!Number.isFinite(observedSpeed) || observedSpeed > 12.5) return unknown('IMPLAUSIBLE_SPEED');
+    if (!Number.isFinite(observedSpeed) || observedSpeed > maxSpeed) return unknown('IMPLAUSIBLE_SPEED');
     const distance = observedDistance * gapMs / dt;
     if (gapMs === 0) return unknown('ZERO_GAP_UNRECORDED_PATH_UNKNOWN');
     // Do not interpret uncertain displacement as confirmed movement. Speed alone
     // is not proof; both endpoints must corroborate it and exceed uncertainty.
     const movement = continuous && distance / (gapMs/1000) >= .5 && distance > Math.max(3, a!.accuracy! + b!.accuracy!) &&
-      [a!.speed, b!.speed].every(v => typeof v === 'number' && v >= .5 && v <= 12.5);
+      [a!.speed, b!.speed].every(v => typeof v === 'number' && v >= .5 && v <= maxSpeed);
     return { gapMs, estimatedDistanceMeters: distance, estimatedRunningMs: movement ? gapMs : null,
       reason: movement ? 'ENDPOINT_CORROBORATED_STRAIGHT_LINE_ESTIMATE' : 'DISTANCE_ONLY_MOVEMENT_UNCONFIRMED' };
   });

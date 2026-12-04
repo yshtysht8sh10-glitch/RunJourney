@@ -1,9 +1,20 @@
 import { summarizeGroup, encodeHistoryGroups, mergeHistoryGroups, parseHistoryGroups, type GroupMember } from '@/domain/history-groups';
+import { CYCLING_PROFILE } from '@/domain/measurement-profile';
 // Build explicit bounded summaries; grouping never needs an entire raw RUN.
 function m(id:string,start:number,end:number,meters=0):GroupMember {
   return {summary:{kind:'run-summary',id,startedAt:new Date(start).toISOString(),endedAt:new Date(end).toISOString(),distanceMeters:1000,originalDistanceMeters:1000,activeRunningTime:end-start,wallClockElapsed:end-start,pointCount:2,counts:{gps:2,events:0,metadata:0,operations:0,diagnostics:0}},
     first:{latitude:35+meters/111195,longitude:139,timestamp:start,accuracy:3,speed:2},last:{latitude:35+(meters+100)/111195,longitude:139,timestamp:end,accuracy:3,speed:2}};
 }
+
+test('Cycling group estimates use its speed policy while default Running remains conservative', () => {
+  const a = m('a', 0, 100000), b = m('b', 110000, 200000);
+  a.last = { latitude: 0, longitude: 0, timestamp: 100000, accuracy: 1, speed: 20 };
+  b.first = { latitude: 0, longitude: 200 / 6371000 * 180 / Math.PI, timestamp: 110000, accuracy: 1, speed: 20 };
+  expect(summarizeGroup([a, b], true).gaps[0].reason).toBe('IMPLAUSIBLE_SPEED');
+  const cycling = summarizeGroup([a, b], true, CYCLING_PROFILE.distance);
+  expect(cycling.estimatedDistanceMeters).toBeCloseTo(200, 5);
+  expect(cycling.estimatedRunningMs).toBe(10000);
+});
 test.each([299,300])('fixed %s-second adjacent gap can be grouped; original values and ranking exclude estimate',seconds=>{
   const a=m('a',0,100000),b=m('b',100000+seconds*1000,500000,200),before=JSON.stringify([a,b]);
   const result=summarizeGroup([b,a],true);
