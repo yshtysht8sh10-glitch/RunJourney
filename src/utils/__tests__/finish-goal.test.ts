@@ -2,7 +2,26 @@ import { goalAchievement, validFinishGoal } from '@/domain/finish-goal';
 import { effectiveDistance, effectiveRun, timeModel } from '@/utils/run-model';
 import { ActiveRun } from '@/types/run';
 import { kilometerLaps } from '@/domain/voice-guidance';
+import { CYCLING_PROFILE, RUNNING_PROFILE } from '@/domain/measurement-profile';
+import { goalWarning } from '@/domain/run-notices';
 const run = (): ActiveRun => ({ id: 'goal', startedAt: new Date(0).toISOString(), createdAt: '', updatedAt: '', points: [], distanceMeters: 0, finishGoal: { kind: 'time', activeMs: 3600000 } });
+
+test('distance target and warning use fixed activity policy on every interpolated edge', () => {
+  const r = run(); r.finishGoal = { kind: 'distance', meters: 150 };
+  r.points = [0, 5, 10].map(second => ({ timestamp: second * 1000, latitude: 35 + second * 20 / 111195,
+    longitude: 139, accuracy: 5, speed: 20 }));
+  const before = JSON.stringify(r);
+  expect(goalAchievement(r, 10000)).toBeNull();
+  expect(goalAchievement(r, 10000, RUNNING_PROFILE.distance)).toBeNull();
+  const result = goalAchievement(r, 10000, CYCLING_PROFILE.distance)!;
+  expect(result.distanceMeters).toBeGreaterThanOrEqual(150);
+  expect(result.distanceMeters).toBeLessThan(150.03);
+  expect(result.reachedAt).toBeCloseTo(7500, -1);
+  r.finishGoal = { kind: 'distance', meters: 250 };
+  expect(goalWarning(r, { distanceMeters: 100, timeSeconds: 60 }, 10000).reason).toBe('BEFORE_WARNING_THRESHOLD');
+  expect(goalWarning(r, { distanceMeters: 100, timeSeconds: 60 }, 10000, CYCLING_PROFILE.distance).reason).toBe('DUE');
+  r.finishGoal = { kind: 'distance', meters: 150 }; expect(JSON.stringify(r)).toBe(before);
+});
 test('manual is the safe default; pace goal alone never ends a run', () => {
   expect(goalAchievement({ ...run(), finishGoal: undefined }, 99999999)).toBeNull();
   expect(goalAchievement({ ...run(), finishGoal: { kind: 'manual' } }, 99999999)).toBeNull();

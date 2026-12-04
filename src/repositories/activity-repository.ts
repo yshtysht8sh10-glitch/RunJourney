@@ -189,7 +189,7 @@ const RunRepository = {
       if ((active.goalChanges?.length ?? 0) >= 256) throw new Error('このRUNの目標変更上限256回に達しました');
       const at = Date.now();
       const next: ActiveRun = { ...active, finishGoal: { ...goal }, finishAutoEnabled: autoEnabled, updatedAt: new Date(at).toISOString() };
-      if (autoEnabled && goalAchievement(next, at)) throw new Error('既に到達済みの目標です。自動終了をOFFにして保存するか、先の目標を指定してください。');
+      if (autoEnabled && goalAchievement(next, at, profile.distance)) throw new Error('既に到達済みの目標です。自動終了をOFFにして保存するか、先の目標を指定してください。');
       if (goal.kind !== 'manual' && validPaceState(active.paceWorkout)) {
         const segment = { ...active.paceWorkout.workout.segments[0], target: goal.kind === 'distance' ? { type: 'distance' as const, meters: goal.meters } : { type: 'duration' as const, seconds: goal.activeMs / 1000 } };
         next.paceWorkout = { ...active.paceWorkout, workout: { ...active.paceWorkout.workout, segments: [segment] }, notice: undefined,
@@ -336,7 +336,7 @@ const RunRepository = {
       if (draft.endedAt) { await (await database()).saveDraft(draft); return draft; }
       const now = Date.parse(endedAt);
       const active = flushObservation(draft, now);
-      const achievement = goalAchievement(active, now);
+      const achievement = goalAchievement(active, now, profile.distance);
       if (automatic && !achievement) return null;
       const end = achievement ? new Date(achievement.reachedAt).toISOString() : endedAt;
       const frozen = { ...active, endedAt: end, ...(achievement ? { achievement } : {}), updatedAt: end };
