@@ -137,7 +137,7 @@ const RunRepository = {
   setRecovery(runId: string, enabled: boolean): Promise<RunRecord> {
     return serialized(async () => (await database()).update(runId, run => {
       if (run.trashedAt != null) throw new Error('記録が見つかりません');
-      return enabled ? applyRecovery(run) : undoRecovery(run);
+      return enabled ? applyRecovery(run, profile.distance) : undoRecovery(run);
     }));
   },
   diagnosticError(): Promise<void> {
