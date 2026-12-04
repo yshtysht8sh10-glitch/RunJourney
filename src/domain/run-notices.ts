@@ -1,6 +1,7 @@
 import type { ActiveRun } from '../types/run';
 import type { ClockSettings } from '../repositories/clock-settings';
 import { effectiveDistance, timeModel } from '../utils/run-model';
+import type { DistancePolicy } from './measurement-profile';
 export type GoalWarningSettings = { distanceMeters: number; timeSeconds: number };
 export const DEFAULT_GOAL_WARNING: GoalWarningSettings = { distanceMeters: 500, timeSeconds: 60 };
 export function validGoalWarning(v: GoalWarningSettings) {
@@ -17,11 +18,11 @@ export function startMessage(run: ActiveRun, clock: ClockSettings) {
     `目標${g.kind === 'distance' ? `${g.meters / 1000}キロメートル` : `${g.activeMs / 60000}分`}、自動終了${run.finishAutoEnabled === false ? 'OFF' : 'ON'}`;
   return `RUNを開始しました。${goal}、Auto Stop ${run.features?.autoStop ? 'ON' : 'OFF'}。現在時刻案内は${clock.enabled ? `${clock.minutes}分ごとです。` : 'OFFです。'}`;
 }
-export function goalWarning(run: ActiveRun, settings: GoalWarningSettings, now: number) {
+export function goalWarning(run: ActiveRun, settings: GoalWarningSettings, now: number, policy?: DistancePolicy) {
   const g = run.finishGoal;
   if (run.endedAt || !g || g.kind === 'manual' || run.finishAutoEnabled === false) return { reason: 'DISABLED_OR_ENDED' };
   if (!validGoalWarning(settings)) return { reason: 'INVALID_CONFIGURATION' };
-  const remaining = g.kind === 'distance' ? g.meters - effectiveDistance(run) : (g.activeMs - timeModel(run, now).activeRunningTime) / 1000;
+  const remaining = g.kind === 'distance' ? g.meters - effectiveDistance(run, policy) : (g.activeMs - timeModel(run, now).activeRunningTime) / 1000;
   const threshold = g.kind === 'distance' ? settings.distanceMeters : settings.timeSeconds;
   if (remaining <= 0) return { reason: 'GOAL_ALREADY_REACHED' };
   if (remaining > threshold) return { reason: 'BEFORE_WARNING_THRESHOLD' };

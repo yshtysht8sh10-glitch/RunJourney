@@ -1,6 +1,7 @@
 import type { ActiveRun, RunRecord } from '../types/run';
 import { effectiveEdges, timeModel } from '../utils/run-model';
 import { activeBoundaryWallTime } from './voice-guidance';
+import type { DistancePolicy } from './measurement-profile';
 
 export type FinishGoal = { kind: 'manual' } | { kind: 'distance'; meters: number } | { kind: 'time'; activeMs: number };
 export type GoalAchievement = { goal: Exclude<FinishGoal, { kind: 'manual' }>; reachedAt: number; detectedAt: number; distanceMeters: number; activeMs: number };
@@ -11,7 +12,7 @@ export function validFinishGoal(value: unknown): value is FinishGoal {
     || g.kind === 'time' && Number.isFinite(g.activeMs) && g.activeMs >= 60000 && g.activeMs <= 172800000;
 }
 /** Only accepted effective edges contribute; raw fixes remain untouched. */
-export function goalAchievement(run: ActiveRun, now: number): GoalAchievement | null {
+export function goalAchievement(run: ActiveRun, now: number, policy?: DistancePolicy): GoalAchievement | null {
   const goal = run.finishGoal;
   if (run.finishAutoEnabled === false) return null;
   if (!validFinishGoal(goal) || goal.kind === 'manual' || run.endedAt) return null;
@@ -22,7 +23,7 @@ export function goalAchievement(run: ActiveRun, now: number): GoalAchievement | 
   } else {
     let distance = 0;
     let boundary: number | undefined;
-    for (const edge of effectiveEdges(run, now)) {
+    for (const edge of effectiveEdges(run, now, policy)) {
       if (distance + edge.distanceMeters >= goal.meters) {
         boundary = edge.startMs + (edge.endMs - edge.startMs) * (goal.meters - distance) / edge.distanceMeters;
         break;
@@ -37,11 +38,11 @@ export function goalAchievement(run: ActiveRun, now: number): GoalAchievement | 
   let clipped = { ...run, endedAt: new Date(reachedAt).toISOString() };
   // Rounding down must not hide the final kilometer from history lap analysis.
   // Take the first representable millisecond that has actually reached the goal.
-  if (goal.kind === 'distance' && effectiveEdges(clipped).reduce((s, e) => s + e.distanceMeters, 0) < goal.meters) {
+  if (goal.kind === 'distance' && effectiveEdges(clipped, undefined, policy).reduce((s, e) => s + e.distanceMeters, 0) < goal.meters) {
     reachedAt += 1; clipped = { ...run, endedAt: new Date(reachedAt).toISOString() };
   }
   return { goal, reachedAt, detectedAt: now, activeMs: timeModel(clipped).activeRunningTime,
-    distanceMeters: effectiveEdges(clipped).reduce((sum, edge) => sum + edge.distanceMeters, 0) };
+    distanceMeters: effectiveEdges(clipped, undefined, policy).reduce((sum, edge) => sum + edge.distanceMeters, 0) };
 }
 export function achievementMessage(run: Pick<RunRecord, 'achievement'>) {
   const g = run.achievement?.goal;
