@@ -31,6 +31,12 @@ class MeasurementVoiceBindingTest {
     assertTrue(MeasurementVoiceBinding.acceptsFence(owner("cycling"), "cycling:same-id", 4))
     assertFalse(MeasurementVoiceBinding.acceptsFence(owner("cycling"), "cycling:same-id", 3))
   }
+  @Test fun terminalDeliveryRetainsGlobalGenerationAfterOwnerFinish() {
+    val idle = JSONObject().put("binding", JSONObject.NULL).put("generation", 5)
+    assertFalse(MeasurementVoiceBinding.acceptsPacketGeneration(idle, "cycling:same-id", 4, true))
+    assertTrue(MeasurementVoiceBinding.acceptsPacketGeneration(idle, "cycling:same-id", 5, true))
+    assertFalse(MeasurementVoiceBinding.acceptsPacketGeneration(idle, "cycling:same-id", 5, false))
+  }
   @Test fun stoppedOwnersAcceptTerminalControlOnlyAndStartUsesTheFixedClock() {
     assertTrue(MeasurementVoiceBinding.acceptsControl(owner("cycling", "STOPPING"), control("stop")))
     assertFalse(MeasurementVoiceBinding.acceptsControl(owner("cycling", "STOPPING"), control("start")))

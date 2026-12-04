@@ -22,17 +22,18 @@ export function createActivityAnnouncer(kind: ActivityKind, native: Announcer,
   let previewSerial = 0;
   const submit = (packet: Packet) => {
     const work = queue.then(async () => {
-      const owner = (await readOwner()).binding;
+      const ownership = await readOwner(), owner = ownership.binding;
       const preview = packet.runId.startsWith('preview-');
       if (preview && owner) throw Error('ACTIVITY_VOICE_PREVIEW_DURING_MEASUREMENT');
       if (preview && native.diagnostics().running) throw Error('ACTIVITY_VOICE_PREVIEW_SERVICE_BUSY');
+      if (!preview && packet.measurementGeneration !== ownership.generation) throw Error('ACTIVITY_VOICE_GENERATION');
       if (owner && (owner.purpose !== kind || owner.sessionId !== packet.runId ||
         owner.status !== 'ACTIVE' && !(packet.ended && ['STOPPING', 'FINISH_FAILED'].includes(owner.status)))) throw Error('ACTIVITY_VOICE_BINDING');
       if (owner && packet.measurementGeneration !== owner.generation) throw Error('ACTIVITY_VOICE_GENERATION');
       if (!owner && !packet.ended && !preview) throw Error('ACTIVITY_VOICE_NO_OWNER');
       if (!owner && packet.activityControl && !(preview && packet.activityControl === 'stop')) return;
       const mapped = mapPacket(packet, packet.runId, activityVoiceId(kind, packet.runId)) as Packet;
-      if (!owner) delete mapped.measurementGeneration;
+      if (preview) delete mapped.measurementGeneration;
       if (preview) delete mapped.activityControl;
       await native.notifyBatch!(JSON.stringify({ ...mapped, activity: kind,
         ...(owner ? { measurementGeneration: owner.generation } : {}),
