@@ -7,10 +7,11 @@ import {
 } from "../utils/run-backup";
 import { analyzePace } from "../utils/pace-analysis";
 import type { RunSummary } from './pages';
+import type { DistancePolicy } from './measurement-profile';
 type ReviewInput = RunRecord | RunSummary;
-const projection = (run: ReviewInput) => 'kind' in run && run.kind === 'run-summary'
+const projection = (run: ReviewInput, policy?: DistancePolicy) => 'kind' in run && run.kind === 'run-summary'
   ? { distanceMeters: run.distanceMeters, activeRunningTime: run.activeRunningTime }
-  : runMetrics(run as RunRecord);
+  : runMetrics(run as RunRecord, policy);
 
 // Pure shared projections. Original RunRecord, GPS and edit operations are never mutated.
 export function eligible(run: ReviewInput) {
@@ -23,17 +24,17 @@ export function eligible(run: ReviewInput) {
     Date.parse(run.endedAt) >= Date.parse(run.startedAt)
   );
 }
-export function runMetrics(run: ReviewInput): ReturnType<typeof effectiveRun> {
+export function runMetrics(run: ReviewInput, policy?: DistancePolicy): ReturnType<typeof effectiveRun> {
   if ('kind' in run && run.kind === 'run-summary') return {
     distanceMeters: run.distanceMeters, activeRunningTime: run.activeRunningTime, wallClockElapsed: run.wallClockElapsed,
     autoStoppedDuration: NaN, breakDuration: NaN, pace: analyzePace(0, run.activeRunningTime, run.distanceMeters), intervals: [],
     lap: () => { throw new Error('ページ解析が必要です'); }, laps: () => [],
   };
-  return effectiveRun(run as RunRecord, Date.parse(run.endedAt));
+  return effectiveRun(run as RunRecord, Date.parse(run.endedAt), policy);
 }
-export function statistics(runs: ReviewInput[]) {
+export function statistics(runs: ReviewInput[], policy?: DistancePolicy) {
   const active = runs.filter(eligible),
-    metrics = active.map(projection);
+    metrics = active.map(run => projection(run, policy));
   const distanceMeters = metrics.reduce((sum, m) => sum + m.distanceMeters, 0);
   const activeRunningTime = metrics.reduce(
     (sum, m) => sum + m.activeRunningTime,
@@ -61,11 +62,11 @@ export function shiftDay(day: string, delta: number) {
     .slice(0, 10);
 }
 // Cross-midnight runs belong to their START day, in the selected display timezone.
-export function dailyDistances(runs: ReviewInput[], timeZone = "Asia/Tokyo") {
+export function dailyDistances(runs: ReviewInput[], timeZone = "Asia/Tokyo", policy?: DistancePolicy) {
   const days = new Map<string, number>();
   runs.filter(eligible).forEach((run) => {
     const day = dayKey(run.startedAt, timeZone);
-    days.set(day, (days.get(day) ?? 0) + projection(run).distanceMeters);
+    days.set(day, (days.get(day) ?? 0) + projection(run, policy).distanceMeters);
   });
   return days;
 }
@@ -97,7 +98,7 @@ export const JOURNEY = {
     { name: "月", kilometers: 384400, icon: "☾" },
   ],
 };
-export function journey(runs: ReviewInput[], config = JOURNEY) {
+export function journey(runs: ReviewInput[], config = JOURNEY, policy?: DistancePolicy) {
   if (
     !Number.isFinite(config.multiplier) ||
     config.multiplier <= 0 ||
@@ -111,7 +112,7 @@ export function journey(runs: ReviewInput[], config = JOURNEY) {
     )
   )
     throw new Error("Journey設定が不正です");
-  const actualKm = statistics(runs).distanceMeters / 1000,
+  const actualKm = statistics(runs, policy).distanceMeters / 1000,
     traveledKm = actualKm * config.multiplier;
   const reached = config.milestones.filter((m) => m.kilometers <= traveledKm),
     next = config.milestones.find((m) => m.kilometers > traveledKm);
@@ -127,7 +128,7 @@ export function journey(runs: ReviewInput[], config = JOURNEY) {
 }
 export function streak(
   runs: ReviewInput[],
-  options: { now?: number; timeZone?: string; thresholdMeters?: number } = {},
+  options: { now?: number; timeZone?: string; thresholdMeters?: number; distancePolicy?: DistancePolicy } = {},
 ) {
   const {
     now = Date.now(),
@@ -137,7 +138,7 @@ export function streak(
   if (!Number.isFinite(thresholdMeters) || thresholdMeters <= 0)
     throw new Error("Streak達成距離が不正です");
   const today = dayKey(now, timeZone),
-    days = dailyDistances(runs, timeZone);
+    days = dailyDistances(runs, timeZone, options.distancePolicy);
   const achieved = [...days]
     // Haversine floating point error at exactly 1km must not lose a day.
     .filter(([day, meters]) => day <= today && meters + 1e-6 >= thresholdMeters)

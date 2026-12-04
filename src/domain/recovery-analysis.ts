@@ -1,9 +1,10 @@
 import type { RunHistoryItem, RunRecord } from '../types/run';
 import { effectiveRun } from '../utils/run-model';
+import type { DistancePolicy } from './measurement-profile';
 
 const day = (value: string) => { const d = new Date(value); return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000; };
 /** Experimental local observations; does not modify records or diagnose fatigue. */
-export function recoveryAnalysis(history: RunHistoryItem[], run: RunRecord, completeHistory: boolean) {
+export function recoveryAnalysis(history: RunHistoryItem[], run: RunRecord, completeHistory: boolean, policy?: DistancePolicy) {
   const anchor = day(run.startedAt);
   const rows = history.filter(r => Number.isFinite(day(r.startedAt)) && day(r.startedAt) <= anchor && Date.parse(r.startedAt) <= Date.parse(run.startedAt));
   const activeDays = new Set(rows.map(r => day(r.startedAt)));
@@ -16,7 +17,7 @@ export function recoveryAnalysis(history: RunHistoryItem[], run: RunRecord, comp
       recordedRunDays: new Set(selected.map(r => day(r.startedAt))).size,
       noRecordedRunDays: completeHistory ? days - new Set(selected.map(r => day(r.startedAt))).size : null };
   });
-  const effective = effectiveRun(run), half = effective.activeRunningTime / 2;
+  const effective = effectiveRun(run, undefined, policy), half = effective.activeRunningTime / 2;
   const first = effective.lap(0, half), second = effective.lap(half, half * 2);
   const slowdown = first.secondsPerKm && second.secondsPerKm ? (second.secondsPerKm / first.secondsPerKm - 1) * 100 : null;
   const poorGps = run.points.filter(p => !Number.isFinite(p.accuracy) || p.accuracy! > 20).length;

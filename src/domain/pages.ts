@@ -2,6 +2,7 @@ import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
 import type { RunRecord } from "../types/run";
 import { effectiveRun } from "../utils/run-model";
+import type { DistancePolicy } from './measurement-profile';
 import { canonical } from "../utils/run-backup-canonical";
 
 export const PAGE_ROWS = 128;
@@ -127,7 +128,7 @@ export async function* iteratePages(source: PagedRunSource, kind: StreamKind) {
   }
 }
 // Legacy small-file/sample bridge only. Streaming Native/cloud paths never call this.
-export function sourceFromRun(run: RunRecord): PagedRunSource {
+export function sourceFromRun(run: RunRecord, policy?: DistancePolicy): PagedRunSource {
   const split = (value: unknown) => {
     if (value === undefined) return [];
     const text = canonical(value),
@@ -160,7 +161,7 @@ export function sourceFromRun(run: RunRecord): PagedRunSource {
         ? split({ recovery, stopOverrides })
         : [],
   };
-  const effective = effectiveRun(run, Date.parse(run.endedAt));
+  const effective = effectiveRun(run, Date.parse(run.endedAt), policy);
   const summary: RunSummary = {
     kind: "run-summary",
     id: run.id,

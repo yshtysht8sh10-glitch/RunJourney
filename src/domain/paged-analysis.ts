@@ -2,6 +2,7 @@ import { PagedRunSource, iteratePages } from "./pages";
 import { ActiveRun, LocationPoint, RunEvent } from "../types/run";
 import { effectiveEdges, effectiveRun, stopIntervals } from "../utils/run-model";
 import { analyzePace, timeLapRanges } from "../utils/pace-analysis";
+import type { DistancePolicy } from './measurement-profile';
 async function readAnalysisControl(source: PagedRunSource) {
   const summary = await source.summary();
   async function text(kind: "metadata" | "operations") {
@@ -46,6 +47,7 @@ async function readAnalysisControl(source: PagedRunSource) {
 export async function pagedLapAnalysis(
   source: PagedRunSource,
   progress?: (points: number) => void,
+  policy?: DistancePolicy,
 ) {
   const { summary, control } = await readAnalysisControl(source);
   const ranges = timeLapRanges(summary.activeRunningTime),
@@ -54,7 +56,7 @@ export async function pagedLapAnalysis(
   for await (const page of iteratePages(source, "gps")) {
     const points = page.items as LocationPoint[],
       chunk = { ...control, points: previous ? [previous, ...points] : points };
-    const effective = effectiveRun(chunk, Date.parse(summary.endedAt));
+    const effective = effectiveRun(chunk, Date.parse(summary.endedAt), policy);
     effective.laps().forEach((lap, i) => {
       if (i < distances.length) distances[i] += lap.distanceMeters;
     });
@@ -69,7 +71,7 @@ export async function pagedLapAnalysis(
 }
 
 /** Distance laps share exactly the core effective edges; retain one page + one boundary fix. */
-export async function pagedDistanceLaps(source: PagedRunSource, meters = 1000) {
+export async function pagedDistanceLaps(source: PagedRunSource, meters = 1000, policy?: DistancePolicy) {
   if (!Number.isFinite(meters) || meters < 100) throw new Error('ラップ距離が不正です');
   const { summary, control } = await readAnalysisControl(source);
   const laps: ReturnType<typeof analyzePace>[] = [];
@@ -77,7 +79,7 @@ export async function pagedDistanceLaps(source: PagedRunSource, meters = 1000) {
   let pendingDistance = 0, lapStart = 0;
   for await (const page of iteratePages(source, 'gps')) {
     const points = page.items as LocationPoint[];
-    for (const edge of effectiveEdges({ ...control, points: previous ? [previous, ...points] : points }, Date.parse(summary.endedAt))) {
+    for (const edge of effectiveEdges({ ...control, points: previous ? [previous, ...points] : points }, Date.parse(summary.endedAt), policy)) {
       let remaining = edge.distanceMeters;
       let cursor = edge.startMs;
       while (pendingDistance + remaining >= meters) {

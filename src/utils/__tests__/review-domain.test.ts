@@ -53,7 +53,7 @@ describe("read-only review shared domain", () => {
     dailyDistances(runs);
     journey(runs);
     streak(runs, { now });
-    runs.forEach(runMetrics);
+    runs.forEach(run => runMetrics(run));
     expect(canonical(runs)).toBe(before);
   });
   it("excludes trash and invalid distances", () => {

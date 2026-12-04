@@ -467,7 +467,7 @@ export default function ReviewApp() {
                 void action(async () => {
                   const c = localCache();
                   setRuns(
-                    (await seedCache(c, demoRuns().map(sourceFromRun))).map(
+                    (await seedCache(c, demoRuns().map(run => sourceFromRun(run)))).map(
                       asRow,
                     ),
                   );
