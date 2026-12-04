@@ -52,3 +52,37 @@ test('injected bridge receives Cycling-policy lap and saved finish metrics from 
   expect(finished.data.distanceMeters).toBeCloseTo(6060,0);expect(finished.data.completedKilometerLaps).toBe(6);
  }finally{now.mockRestore();}
 });
+
+const deliveryRun=(id:string,start:number):ActiveRun=>({id,startedAt:new Date(start).toISOString(),createdAt:'',updatedAt:'',distanceMeters:6060,
+ points:Array.from({length:61},(_,i)=>({timestamp:start+i*5000,latitude:35+i*101/111195,longitude:139,accuracy:5,speed:20.2}))});
+function retryFixture(){
+ let fail=true;
+ const notifyBatch=jest.fn((text:string)=>{if(fail&&JSON.parse(text).notices.some((n:{type:string})=>n.type==='FIVE_MINUTES')){fail=false;throw Error('synthetic body delivery');}});
+ const bridge={notifyBatch,start:jest.fn(),stop:jest.fn(),updateClock:jest.fn(),updateDistance:jest.fn(),transition:jest.fn(),updateAnnouncement:jest.fn(),test:jest.fn(),
+  diagnostics:()=>({running:false,transitionRun:'',transitionIndex:0,ttsStatus:'READY',ttsStartedAt:0})};
+ const f=fixture({distancePolicy:CYCLING_PROFILE.distance,announcer:()=>bridge,
+  cues:{...GoalCues,update:jest.fn(async()=>{}),stop:jest.fn()},audio:{...AdaptiveAudio,stop:jest.fn()}});
+ f.saved.set('@runjourney/voice-announcement/v1','on');
+ return {...f,five:()=>notifyBatch.mock.calls.flatMap(([text])=>JSON.parse(text).notices).filter(n=>n.type==='FIVE_MINUTES')};
+}
+test('failed body delivery retries original ID, values and expiry, then suppresses duplicates',async()=>{
+ const start=1800003000000,clock=jest.spyOn(Date,'now').mockReturnValue(start+300000),f=retryFixture();
+ try{
+  const run=deliveryRun('frozen-body',start);await f.voice.updateRun(run);const original=f.five()[0];
+  clock.mockReturnValue(start+301000);
+  const later={...run,distanceMeters:6080.2,points:[...run.points,{timestamp:start+301000,latitude:35+6080.2/111195,longitude:139,accuracy:5,speed:20.2}]};
+  await f.voice.updateRun(later);expect(f.five()).toHaveLength(2);
+  expect(f.five()[1]).toEqual({...original,dispatchedAt:start+301000});
+  clock.mockReturnValue(start+302000);await f.voice.updateRun(later);expect(f.five()).toHaveLength(2);
+ }finally{clock.mockRestore();}
+});
+test.each(['expiry','stop','off'] as const)('failed body is not revived after %s',async reason=>{
+ const start=1800004000000,clock=jest.spyOn(Date,'now').mockReturnValue(start+300000),f=retryFixture(),run=deliveryRun('cancel-'+reason,start);
+ try{
+  await f.voice.updateRun(run);
+  if(reason==='stop')f.voice.stop(run.id);
+  if(reason==='off')await f.voice.setEnabled(false,run);
+  clock.mockReturnValue(start+(reason==='expiry'?330000:301000));await f.voice.updateRun(run);
+  expect(f.five()).toHaveLength(1);
+ }finally{clock.mockRestore();}
+});

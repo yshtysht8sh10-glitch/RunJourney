@@ -124,3 +124,21 @@ test('failed start-control delivery retries on the next update without losing th
   mockState={...mockState,binding:{...mockState.binding!,status:'STOPPING'}};await CyclingVoice.stop(ended);
  }finally{clock.mockRestore();f.db.close();}
 });
+
+test.each([false,true])('cold restore uses RUN voice=%s instead of changed next-START settings',async voice=>{
+ const f=fixture(),start=1800005000000,clock=jest.spyOn(Date,'now').mockReturnValue(start);
+ const id='cold-snapshot-'+voice,generation=voice?6:5;
+ mockStore=f.store;mockState={version:1,generation,leases:{},binding:{purpose:'cycling',sessionId:id,generation,
+  profileVersion:1,databaseKey:'runjourney-cycling.sqlite',startedAt:start,status:'ACTIVE'}};
+ try{
+  let run=await CyclingRepository.create(id,new Date(start).toISOString(),{...DEFAULT_CYCLING_SETTINGS,voice});
+  await f.store.setSetting(CYCLING_SETTINGS_KEY,JSON.stringify({...DEFAULT_CYCLING_SETTINGS,voice:!voice}));
+  clock.mockReturnValue(start+300000);await CyclingRepository.ingest(Array.from({length:61},(_,i)=>({timestamp:start+i*5000,receivedAt:start+i*5000,
+   latitude:35+i*20/111195,longitude:139,accuracy:5,speed:4})));
+  run=(await CyclingRepository.getActive())!;await CyclingVoice.update(run);
+  expect(packets().flatMap(p=>p.notices).filter(n=>n.type==='FIVE_MINUTES')).toHaveLength(voice?1:0);
+  expect(await f.store.getDraft()).toMatchObject({cyclingSettings:{...DEFAULT_CYCLING_SETTINGS,voice}});
+  const ended=(await CyclingRepository.prepareFinish(new Date(start+300000).toISOString()))!;await CyclingRepository.finish();
+  mockState={...mockState,binding:{...mockState.binding!,status:'STOPPING'}};await CyclingVoice.stop(ended);
+ }finally{clock.mockRestore();f.db.close();}
+});

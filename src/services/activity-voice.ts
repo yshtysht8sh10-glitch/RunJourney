@@ -143,6 +143,7 @@ const VoiceAnnouncement = {
   },
   async setEnabled(enabled: boolean, activeRun: ActiveRun | null): Promise<void> {
     await voiceStoragePort.setItem(SETTING_KEY, enabled ? 'on' : 'off');
+    if(!enabled)cancelPending(activeRun?.id,'PERIODIC_DISABLED','FIVE_MINUTES');
     if (periodicPreference) periodicPreference.value = enabled;
     if (!enabled && !activeRun?.paceWorkout?.voice) voiceAudioPort.stop();
     if (enabled && activeRun) this.start(activeRun);
@@ -212,6 +213,7 @@ const VoiceAnnouncement = {
     }
   },
   stop(runId?: string): void {
+    cancelPending(runId,'RUN_STOPPED');
     if (!runId) voiceAudioPort.stop();
     if (runId) {
       voiceCuesPort.stop(runId);
@@ -234,6 +236,13 @@ let hintSession = { runId: '', active: false, lastAt: -Infinity, detectedAt: 0, 
 let pendingGuidance: { run: ActiveRun; stateOnly: boolean } | undefined;
 let periodicPreference: { runId: string; value: boolean } | undefined;
 const finishedRuns = new Set<string>();
+const pendingNotices = new Map<string,{runId:string;expiresAt:number;notice:Record<string,unknown>}>();
+function rememberNotice(id:string){sentNotices.add(id);if(sentNotices.size>2048)sentNotices.delete(sentNotices.values().next().value!);}
+function cancelPending(runId:string|undefined,reason:string,type?:string){
+ for(const [id,pending] of pendingNotices)if((!runId||pending.runId===runId)&&(!type||pending.notice.type===type)){
+  pendingNotices.delete(id);rememberNotice(id);diagnosticLog('VOICE_DELIVERY_CANCELLED',id,reason,{runId:pending.runId,notificationType:pending.notice.type});
+ }
+}
 let guidanceInFlight: Promise<void> | undefined;
 /** Coalesce callbacks while storage is busy instead of accumulating stale speech. */
 function queueGuidance(run: ActiveRun, stateOnly = false): Promise<void> {
@@ -258,16 +267,28 @@ async function updateGuidance(run: ActiveRun, stateOnly: boolean) {
   const workout = validPaceLapState(run.paceWorkout) && run.paceWorkout.voice;
   const fixedPace = (native?.pacePeriodicVersion?.() ?? 0) >= 1;
   const schedule = fixedPace ? paceSchedule(run) : undefined;
-  if (!periodic && !workout && !clockSettings.enabled && !schedule) return;
+  if(!periodic&&!workout)cancelPending(run.id,'GUIDANCE_DISABLED');
+  else{
+    if(!periodic)cancelPending(run.id,'PERIODIC_DISABLED','FIVE_MINUTES');
+    if(!workout)for(const type of ['KILOMETER_LAP','PACE_WARNING','WORKOUT_GOAL'])cancelPending(run.id,'WORKOUT_DISABLED',type);
+  }
+  if (!periodic && !workout && !clockSettings.enabled && !schedule){cancelPending(run.id,'VOICE_DISABLED');return;}
   if (hintSession.runId !== run.id) hintSession = { runId: run.id, active: false, lastAt: -Infinity, detectedAt: 0, lowSpeedAt: 0 };
   const snapshot = voiceSnapshot(run, now);
   const notices: Record<string, unknown>[] = [];
+  const queuedIds=new Set<string>();
+  for(const [id,pending] of pendingNotices)if(pending.runId===run.id){
+    if(now>pending.expiresAt){pendingNotices.delete(id);rememberNotice(id);diagnosticLog('VOICE_DELIVERY_EXPIRED',id,'ORIGINAL_DEADLINE',{runId:run.id,notificationType:pending.notice.type,expiresAt:pending.expiresAt});}
+    else{notices.push(pending.notice);queuedIds.add(id);}
+  }
   const add = (id: string, type: string, message: string, at: number, ttl: number, priority: number, data: object = {}) => {
-    if (sentNotices.has(`${run.id}:${id}`)) return;
-    sentNotices.add(`${run.id}:${id}`);
-    if (sentNotices.size > 2048) sentNotices.delete(sentNotices.values().next().value!);
+    const key=`${run.id}:${id}`;
+    if (sentNotices.has(key)||queuedIds.has(key)) return;
+    if(now>at+ttl){rememberNotice(key);diagnosticLog('VOICE_GENERATION_SKIPPED',key,'ORIGINAL_DEADLINE',{runId:run.id,notificationType:type,sourceAt:at,expiresAt:at+ttl});return;}
+    if(pendingNotices.size>=2048){diagnosticLog('VOICE_DELIVERY_DEFERRED',key,'PENDING_CAPACITY',{runId:run.id});return;}
     diagnosticLog('VOICE_GENERATED', run.id + ':' + id, type, { runId: run.id, generatedAt: now, sourceAt: at, expiresAt: at + ttl, minimumPaceIntervalSec: run.paceWorkout?.voiceIntervalSec ?? null });
-    notices.push({ id: `${run.id}:${id}`, type, message, generatedAt: now, queuedAt: now, expiresAt: at + ttl, priority, data: { ...snapshot, ...data } });
+    const notice=JSON.parse(JSON.stringify({ id: key, type, message, generatedAt: now, queuedAt: now, expiresAt: at + ttl, priority, data: { ...snapshot, ...data } }));
+    pendingNotices.set(key,{runId:run.id,expiresAt:at+ttl,notice});queuedIds.add(key);notices.push(notice);
   };
   const running = stateOf(run) === 'RUNNING' && !run.endedAt;
   const observations = (await voiceRepositoryPort.getRecentObservations(4000, now)).slice(-6).map(p => ({ ...p, accuracy: p.accuracy ?? undefined, speed: p.speed ?? undefined }));
@@ -302,7 +323,10 @@ async function updateGuidance(run: ActiveRun, stateOnly: boolean) {
   const send = async () => {
     if (finishedRuns.has(run.id)) return;
     notices.forEach(n => { n.dispatchedAt = Date.now(); });
-    await native?.notifyBatch?.(JSON.stringify({ ...(schedule ? { paceSchedule: schedule } : {}), clock: { ...clockSettings, startedAt: Date.parse(run.startedAt) }, notices: notices.splice(0), recovery: recoveryGuidance(run, now), cancelCandidate: !candidate, paused: !running, state: stateOf(run), goalRevision: goalRevision(run), goalRevisionIndex: run.goalChanges?.length ?? 0, latestEventIndex: (run.events?.length ?? 0) - 1, runId: run.id }));
+    const dispatch=notices.splice(0);
+    if(!native?.notifyBatch)throw Error('VOICE_BATCH_UNAVAILABLE');
+    await native.notifyBatch(JSON.stringify({ ...(schedule ? { paceSchedule: schedule } : {}), clock: { ...clockSettings, startedAt: Date.parse(run.startedAt) }, notices: dispatch, recovery: recoveryGuidance(run, now), cancelCandidate: !candidate, paused: !running, state: stateOf(run), goalRevision: goalRevision(run), goalRevisionIndex: run.goalChanges?.length ?? 0, latestEventIndex: (run.events?.length ?? 0) - 1, runId: run.id }));
+    for(const notice of dispatch){const id=String(notice.id);if(pendingNotices.delete(id))rememberNotice(id);}
     lastBatchState = batchState;
   };
   // State feedback must leave JS before kilometer interpolation or voice-item I/O.
