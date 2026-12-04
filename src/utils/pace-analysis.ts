@@ -1,5 +1,6 @@
 import { LocationPoint } from '@/types/run';
 import { calculateDistance } from '@/utils/distance';
+import type { DistancePolicy } from '@/domain/measurement-profile';
 
 export const MARATHON_METERS = 42_195;
 export const DEFAULT_LAP_MS = 5 * 60_000;
@@ -35,7 +36,7 @@ export function analyzePace(startMs: number, endMs: number, distanceMeters: numb
 
 // Include a fix immediately before the boundary so the first in-window segment
 // is measured, while preserving the same GPS filters used by run distance.
-export function analyzePoints(points: LocationPoint[], startMs: number, endMs: number): PaceAnalysis | null {
+export function analyzePoints(points: LocationPoint[], startMs: number, endMs: number, policy?: DistancePolicy): PaceAnalysis | null {
   const ordered = [...points].sort((a, b) => a.timestamp - b.timestamp);
   if (ordered.filter((point) => point.timestamp >= startMs && point.timestamp <= endMs).length < 2) return null;
   let distance = 0;
@@ -44,7 +45,7 @@ export function analyzePoints(points: LocationPoint[], startMs: number, endMs: n
     const current = ordered[index];
     const overlap = Math.min(current.timestamp, endMs) - Math.max(previous.timestamp, startMs);
     if (overlap <= 0 || current.timestamp <= previous.timestamp) continue;
-    distance += calculateDistance([previous, current]) * overlap / (current.timestamp - previous.timestamp);
+    distance += calculateDistance([previous, current], policy) * overlap / (current.timestamp - previous.timestamp);
   }
   return analyzePace(startMs, endMs, distance);
 }

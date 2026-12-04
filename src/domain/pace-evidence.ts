@@ -2,11 +2,13 @@ import type { ActiveRun } from '@/types/run';
 import { effectiveEdges, effectivePoints, timeModel } from '@/utils/run-model';
 import { distanceBetween, usableDistancePoint, MAX_RUNNING_SPEED_METERS_PER_SECOND } from '@/utils/distance';
 import { usableObservation } from '@/utils/movement-inference';
+import type { DistancePolicy } from './measurement-profile';
 
 // Speech freshness, not a GPS admission/filter or Auto Stop threshold.
 export const PACE_STALE_GPS_MS = 60000;
 export type PaceEvidenceValue = { meters:number; savings:number; activeMs:number; asOfAt:number; numeric:boolean; stale:boolean; warnings:string[] };
-export function paceEvidence(run:ActiveRun,now:number,target:number) {
+export function paceEvidence(run:ActiveRun,now:number,target:number,policy?:DistancePolicy) {
+  const maxSpeed=policy?.maxSpeedMetersPerSecond??MAX_RUNNING_SPEED_METERS_PER_SECOND;
   const started=Date.parse(run.startedAt);
   // Keep rejected edges separated. Removing a future fix could fabricate a new
   // edge between its neighbours, so mask it for the existing distance filter.
@@ -21,16 +23,16 @@ export function paceEvidence(run:ActiveRun,now:number,target:number) {
       && eventPrefix.every((e,i)=>Number.isFinite(e.timestamp)&&e.timestamp>=started&&(!i||e.timestamp>=eventPrefix[i-1].timestamp));
   }
   const activeAt=(at:number)=>timeModel(causal,at).activeRunningTime;
-  const edges=effectiveEdges(causal,now), effective=effectivePoints(causal);
+  const edges=effectiveEdges(causal,now,policy), effective=effectivePoints(causal);
   const pairs: {start:number;end:number}[]=[];
   for(let i=1;i<effective.length;i++) {
     const a=effective[i-1],b=effective[i],dt=(b.timestamp-a.timestamp)/1000;
     if(a.timestamp<started||b.timestamp>now||!Number.isFinite(dt)||dt<=0||!usableDistancePoint(a)||!usableDistancePoint(b))continue;
-    if(distanceBetween(a,b)/dt<=MAX_RUNNING_SPEED_METERS_PER_SECOND)pairs.push({start:a.timestamp,end:b.timestamp});
+    if(distanceBetween(a,b)/dt<=maxSpeed&&(policy?.maxGapMs===undefined||dt*1000<=policy.maxGapMs))pairs.push({start:a.timestamp,end:b.timestamp});
   }
   const evidenceTimes=[...new Set(pairs.flatMap(p=>[p.start,p.end]))].sort((a,b)=>a-b);
   const metersAt=(at:number)=>{
-    if(!ordered){const end=causal.points.findIndex(p=>p.timestamp>=at&&p.timestamp<=now);return effectiveEdges({...causal,points:end<0?causal.points:causal.points.slice(0,end+1)},at).reduce((sum,e)=>sum+e.distanceMeters,0);}
+    if(!ordered){const end=causal.points.findIndex(p=>p.timestamp>=at&&p.timestamp<=now);return effectiveEdges({...causal,points:end<0?causal.points:causal.points.slice(0,end+1)},at,policy).reduce((sum,e)=>sum+e.distanceMeters,0);}
     const active=activeAt(at);return edges.reduce((sum,e)=>sum+e.distanceMeters*Math.max(0,Math.min(active,e.endMs)-e.startMs)/(e.endMs-e.startMs),0);
   };
   function warnings(from:number,at:number):string[] {
@@ -47,7 +49,7 @@ export function paceEvidence(run:ActiveRun,now:number,target:number) {
       if(b.timestamp<from||activeAt(Math.min(b.timestamp,at))<=activeAt(Math.max(a.timestamp,from)))continue;
       if(!usableObservation(a)||!usableObservation(b))flags.add('GPS_QUALITY');
       if(b.timestamp-a.timestamp>10000)flags.add('GPS_GAP');
-      if(distanceBetween(a,b)/((b.timestamp-a.timestamp)/1000)>MAX_RUNNING_SPEED_METERS_PER_SECOND)flags.add('GPS_SPEED_SPIKE');
+      if(distanceBetween(a,b)/((b.timestamp-a.timestamp)/1000)>maxSpeed)flags.add('GPS_SPEED_SPIKE');
       if(from===started&&flags.size)break;
     }
     if(!validClockAt(at))flags.add('CLOCK_OR_STATE_INVALID');

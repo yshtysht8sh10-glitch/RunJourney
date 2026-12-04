@@ -10,7 +10,7 @@ import { detectStop as evaluateStop, timeModel, effectiveDistance as calculateEf
 import { RUNNING_PROFILE, type MeasurementProfile } from '@/domain/measurement-profile';
 import { validateRuns } from '@/utils/run-backup';
 import { GpsObservationSession, incrementObservationCount, RawLocationObservation, ObservationAdmission } from '@/utils/gps-observation';
-import { validPaceState, segmentReached, safelyAdvancePaceWorkout } from '@/domain/pace-workout';
+import { validPaceState, segmentReached, createPaceAdvancer } from '@/domain/pace-workout';
 import { validFinishGoal, type FinishGoal, goalAchievement } from '@/domain/finish-goal';
 import { StopLatencyTracker, stopDecisionEvidence } from '@/domain/stop-latency';
 import { diagnosticLog } from '@/services/diagnostic-log';
@@ -24,6 +24,7 @@ export function createActivityRepository(database: () => Promise<SqliteStore>, o
 } = {}) {
   const journal = options.journal;
   const profile = options.profile ?? RUNNING_PROFILE;
+  const safelyAdvancePaceWorkout = createPaceAdvancer(profile.distance);
   if (!profile.features.history || !profile.databaseName) throw Error('この用途は運動履歴を保存できません');
   const effectiveDistance = (run: Parameters<typeof calculateEffectiveDistance>[0]) => calculateEffectiveDistance(run, profile.distance);
   const detectStop = (run: ActiveRun, point: LocationPoint, source: Parameters<typeof evaluateStop>[2], window?: LocationPoint[]) =>
