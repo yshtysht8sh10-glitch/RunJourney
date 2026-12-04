@@ -126,11 +126,11 @@ export function effectiveRun(run: ActiveRun, now = Date.now(), policy?: Distance
 }
 
 // Delivery time selects a completed interval; it never moves its boundaries.
-export function completedLapAnalysis(run: ActiveRun, activeMs: number, intervalMs = DEFAULT_LAP_MS) {
+export function completedLapAnalysis(run: ActiveRun, activeMs: number, intervalMs = DEFAULT_LAP_MS, policy?: DistancePolicy) {
   if (!Number.isFinite(activeMs) || !Number.isFinite(intervalMs) || intervalMs <= 0) return null;
   const index = Math.floor(activeMs / intervalMs);
   if (index < 1) return null;
-  const endMs = index * intervalMs, effective = effectiveRun(run);
+  const endMs = index * intervalMs, effective = effectiveRun(run, undefined, policy);
   return { index, endMs, total: effective.lap(0, endMs), lap: effective.lap(endMs - intervalMs, endMs) };
 }
 

@@ -36,6 +36,9 @@ function nativeAnnouncer() {
 }
 
 export type ActivityVoiceDependencies = {
+  distancePolicy?: import('../domain/measurement-profile').DistancePolicy;
+  announcer?: typeof nativeAnnouncer;
+  defaultItems?: VoiceItems;
   repository: Pick<typeof RunRepository, 'getRecentObservations' | 'getActiveRun'>;
   storage: Pick<typeof SettingsStorage, 'getItem' | 'setItem'>;
   clockSettings: typeof ClockSettingsRepository;
@@ -46,6 +49,9 @@ export type ActivityVoiceDependencies = {
 };
 /** State and settings ports are fixed per coordinator; Native queue semantics stay unchanged. */
 export function createActivityVoice(dependencies: ActivityVoiceDependencies) {
+const voiceNativePort = dependencies.announcer ?? nativeAnnouncer;
+const voiceDistancePolicy = dependencies.distancePolicy;
+const voiceDefaultItems = dependencies.defaultItems ?? DEFAULT_VOICE_ITEMS;
 const { repository: voiceRepositoryPort, storage: voiceStoragePort, clockSettings: voiceClockPort,
   warningSettings: voiceWarningPort, cueSettings: voiceCueSettingsPort, cues: voiceCuesPort, audio: voiceAudioPort } = dependencies;
 const warningSeen = new Set<string>();
@@ -56,7 +62,7 @@ async function noticeContext(run: ActiveRun) { const observations=(await voiceRe
   latestEventIndex: (run.events?.length ?? 0)-1, cancelCandidate: !run.features?.autoStop || !stopHint(observations,Date.now()), goalRevision: goalRevision(run), goalRevisionIndex: run.goalChanges?.length ?? 0 }; }
 const VoiceAnnouncement = {
   async goalChanged(run: ActiveRun) {
-    try { await nativeAnnouncer()?.notifyBatch?.(JSON.stringify({...(await noticeContext(run)),notices:[]})); }
+    try { await voiceNativePort()?.notifyBatch?.(JSON.stringify({...(await noticeContext(run)),notices:[]})); }
     catch(error) { console.warn('Goal voice invalidation unavailable; saved goal retained',error); }
     void voiceCuesPort.update(run);
   },
@@ -67,7 +73,7 @@ const VoiceAnnouncement = {
     const context=await noticeContext(run);
     if(type==='AUTO_STOP_CONFIRMED'){context.state='AUTO_STOP';context.paused=true;}
     const id=run.id+':test';diagnosticLog('VOICE_GENERATED',id,type,{runId:run.id,simulation:true});
-    await nativeAnnouncer()?.notifyBatch?.(JSON.stringify({...context,notices:[{id,type,priority:type.startsWith('AUTO_')?100:type==='KILOMETER_LAP'?70:type==='FIVE_MINUTES'?40:type==='PACE_WARNING'?20:60,generatedAt:now,expiresAt:now+30000,message:'これは音声確認のテストです。'+message,data:{runId:run.id,simulation:true,goalRevision:goalRevision(run)}}]}));
+    await voiceNativePort()?.notifyBatch?.(JSON.stringify({...context,notices:[{id,type,priority:type.startsWith('AUTO_')?100:type==='KILOMETER_LAP'?70:type==='FIVE_MINUTES'?40:type==='PACE_WARNING'?20:60,generatedAt:now,expiresAt:now+30000,message:'これは音声確認のテストです。'+message,data:{runId:run.id,simulation:true,goalRevision:goalRevision(run)}}]}));
   },
   async started(run: ActiveRun) {
     void voiceCuesPort.update(run);
@@ -75,7 +81,7 @@ const VoiceAnnouncement = {
       const now=Date.now(), id=`${run.id}:start`, expiresAt=Date.parse(run.startedAt)+30000;
       const clock=run.startClockSettings ?? await voiceClockPort.get();
       diagnosticLog('VOICE_GENERATED',id,'RUN_STARTED',{runId:run.id,generatedAt:now,expiresAt,actualGoal:run.finishGoal,autoStop:run.features?.autoStop,clock});
-      await nativeAnnouncer()?.notifyBatch?.(JSON.stringify({...(await noticeContext(run)),clock:{...clock,startedAt:Date.parse(run.startedAt)},notices:[{id,type:'RUN_STARTED',priority:60,message:startMessage(run,clock),generatedAt:now,expiresAt,data:{runId:run.id}}]}));
+      await voiceNativePort()?.notifyBatch?.(JSON.stringify({...(await noticeContext(run)),clock:{...clock,startedAt:Date.parse(run.startedAt)},notices:[{id,type:'RUN_STARTED',priority:60,message:startMessage(run,clock),generatedAt:now,expiresAt,data:{runId:run.id}}]}));
     } catch(error) { console.warn('Start voice unavailable; recording retained',error); }
   },
   beforeGoal(run: ActiveRun): Promise<void> {
@@ -86,9 +92,9 @@ const VoiceAnnouncement = {
         const settings = await voiceWarningPort.get();
         const run = await voiceRepositoryPort.getActiveRun();
         if (!run || run.endedAt || run.id !== request.id || goalRevision(run) !== goalRevision(request)) return;
-        const decision=goalWarning(run,settings,Date.now());
+        const decision=goalWarning(run,settings,Date.now(),voiceDistancePolicy);
         const cues=await voiceCueSettingsPort.get();
-        if(cueContext(run,cues,Date.now()).suppressWarning){diagnosticLog('GOAL_WARNING_DECISION',run.id+':warning:'+goalRevision(run),'SUPPRESSED_BY_COUNTDOWN',{runId:run.id,remaining:decision.remaining});return;}
+        if(cueContext(run,cues,Date.now(),voiceDistancePolicy).suppressWarning){diagnosticLog('GOAL_WARNING_DECISION',run.id+':warning:'+goalRevision(run),'SUPPRESSED_BY_COUNTDOWN',{runId:run.id,remaining:decision.remaining});return;}
         const key=run.id+':warning:'+goalRevision(run);
         const status=decision.reason==='DUE'&&warningSeen.has(key)?'ALREADY_GENERATED_FOR_GOAL':decision.reason;
         if(warningDecisions.get(run.id)!==status) { diagnosticLog('GOAL_WARNING_DECISION',key,status,{runId:run.id,revision:goalRevision(run),remaining:decision.remaining}); warningDecisions.set(run.id,status);while(warningDecisions.size>32)warningDecisions.delete(warningDecisions.keys().next().value!); }
@@ -96,7 +102,7 @@ const VoiceAnnouncement = {
         warningSeen.add(key);while(warningSeen.size>2048)warningSeen.delete(warningSeen.values().next().value!);
         const now=Date.now();
         diagnosticLog('VOICE_GENERATED',key,'GOAL_WARNING',{runId:run.id,generatedAt:now,remaining:decision.remaining});
-        await nativeAnnouncer()?.notifyBatch?.(JSON.stringify({...(await noticeContext(run)),notices:[{id:key,type:'GOAL_WARNING',priority:60,message:decision.message,generatedAt:now,expiresAt:now+15000,data:{runId:run.id,goalRevision:goalRevision(run)}}]}));
+        await voiceNativePort()?.notifyBatch?.(JSON.stringify({...(await noticeContext(run)),notices:[{id:key,type:'GOAL_WARNING',priority:60,message:decision.message,generatedAt:now,expiresAt:now+15000,data:{runId:run.id,goalRevision:goalRevision(run)}}]}));
       } catch(error) { console.warn('Goal warning unavailable; goal detection retained',error); }
     };
     if(!warningInFlight) warningInFlight=(async()=>{while(pendingWarning){const next=pendingWarning;pendingWarning=undefined;await work(next);}})().finally(()=>{warningInFlight=undefined;});
@@ -105,23 +111,23 @@ const VoiceAnnouncement = {
   async finished(run: RunRecord): Promise<void> {
     const allowed = await this.enabled() || validPaceState(run.paceWorkout) && run.paceWorkout.voice;
     if (!allowed) { diagnosticLog('RUN_FINISH_VOICE', `${run.id}:finish`, 'SUPPRESSED_VOICE_OFF', { runId: run.id }); return; }
-    const summary = finishVoice(run), now = Date.now();
+    const summary = finishVoice(run,voiceDistancePolicy), now = Date.now();
     diagnosticLog('VOICE_GENERATED',`${run.id}:finish`,'RUN_GOAL_FINISHED',{runId:run.id,generatedAt:now});
-    await nativeAnnouncer()?.notifyBatch?.(JSON.stringify({ runId: run.id, ended: true, cancelCandidate: true, paused: true,
+    await voiceNativePort()?.notifyBatch?.(JSON.stringify({ runId: run.id, ended: true, cancelCandidate: true, paused: true,
       notices: [{ id: `${run.id}:finish`, type: 'RUN_GOAL_FINISHED', message: summary.message, generatedAt: now, dispatchedAt: now, queuedAt: now, expiresAt: now + 30000, priority: 110, data: summary.data }] }));
   },
   async achieved(runId: string, message: string): Promise<void> {
     const now = Date.now();
-    await nativeAnnouncer()?.notifyBatch?.(JSON.stringify({ runId, ended: true, cancelCandidate: true, paused: true,
+    await voiceNativePort()?.notifyBatch?.(JSON.stringify({ runId, ended: true, cancelCandidate: true, paused: true,
       notices: [{ id: `${runId}:finish`, type: 'RUN_GOAL_FINISHED', message, queuedAt: now, expiresAt: now + 30000, priority: 110, data: { runId } }] }));
   },
-  async debugLog(limit = 12): Promise<string> { return await nativeAnnouncer()?.voiceLog?.(limit) ?? '[]'; },
-  diagnostics() { return nativeAnnouncer()?.diagnostics?.() ?? null; },
+  async debugLog(limit = 12): Promise<string> { return await voiceNativePort()?.voiceLog?.(limit) ?? '[]'; },
+  diagnostics() { return voiceNativePort()?.diagnostics?.() ?? null; },
   async items(): Promise<VoiceItems> {
     try {
       const stored = await voiceStoragePort.getItem(ITEMS_KEY);
-      return stored ? { ...DEFAULT_VOICE_ITEMS, ...JSON.parse(stored) } : DEFAULT_VOICE_ITEMS;
-    } catch { return DEFAULT_VOICE_ITEMS; }
+      return stored ? { ...voiceDefaultItems, ...JSON.parse(stored) } : voiceDefaultItems;
+    } catch { return voiceDefaultItems; }
   },
   async setItems(items: VoiceItems): Promise<void> {
     await voiceStoragePort.setItem(ITEMS_KEY, JSON.stringify(items));
@@ -129,7 +135,7 @@ const VoiceAnnouncement = {
   async test(): Promise<void> {
     const items = await this.items();
     const lap = analyzePace(15 * 60_000, 20 * 60_000, 826.73);
-    nativeAnnouncer()?.test(formatAnnouncement(20 * 60_000, 3200, lap, items));
+    voiceNativePort()?.test(formatAnnouncement(20 * 60_000, 3200, lap, items));
   },
   async enabled(): Promise<boolean> {
     return (await voiceStoragePort.getItem(SETTING_KEY)) === 'on';
@@ -140,19 +146,19 @@ const VoiceAnnouncement = {
     if (!enabled && !activeRun?.paceWorkout?.voice) voiceAudioPort.stop();
     if (enabled && activeRun) this.start(activeRun);
     else if (!(await voiceClockPort.get()).enabled
-      && !((nativeAnnouncer()?.pacePeriodicVersion?.() ?? 0) >= 1 && validPaceState(activeRun?.paceWorkout) && activeRun.paceWorkout.voice)) nativeAnnouncer()?.stop();
+      && !((voiceNativePort()?.pacePeriodicVersion?.() ?? 0) >= 1 && validPaceState(activeRun?.paceWorkout) && activeRun.paceWorkout.voice)) voiceNativePort()?.stop();
   },
   async restore(activeRun: ActiveRun | null): Promise<void> {
     try {
       if (activeRun && (await this.enabled() || (await voiceClockPort.get()).enabled
-        || (nativeAnnouncer()?.pacePeriodicVersion?.() ?? 0) >= 1 && validPaceState(activeRun.paceWorkout) && activeRun.paceWorkout.voice)) this.start(activeRun);
+        || (voiceNativePort()?.pacePeriodicVersion?.() ?? 0) >= 1 && validPaceState(activeRun.paceWorkout) && activeRun.paceWorkout.voice)) this.start(activeRun);
       else this.stop();
     } catch (error) {
       console.warn('Voice announcement could not be restored', error);
     }
   },
   start(run: ActiveRun): void {
-    const native = nativeAnnouncer();
+    const native = voiceNativePort();
     const clock = announcementClock(run);
     native?.updateClock(clock.activeMs, clock.paused, clock.confirmedActiveMs);
     native?.start(Date.parse(run.startedAt), FIVE_MINUTES_MS);
@@ -161,7 +167,7 @@ const VoiceAnnouncement = {
   },
   async updateRun(run: ActiveRun): Promise<void> {
     void voiceCuesPort.update(run);
-    if (nativeAnnouncer()?.notifyBatch) {
+    if (voiceNativePort()?.notifyBatch) {
       try { await queueGuidance(run); } catch (error) { console.warn('Voice guidance failed; GPS retained', error); }
       return;
     }
@@ -171,13 +177,13 @@ const VoiceAnnouncement = {
       const s = run.paceWorkout;
       const allowed = validPaceState(s) && s.voice && !run.endedAt && stateOf(run) === 'RUNNING';
       const notice = validPaceState(s) ? s.notice : undefined;
-      nativeAnnouncer()?.updateWorkout?.(notice?.key ?? '', notice?.message ?? '', (notice?.at ?? 0) + 20_000, allowed);
+      voiceNativePort()?.updateWorkout?.(notice?.key ?? '', notice?.message ?? '', (notice?.at ?? 0) + 20_000, allowed);
     } catch (error) { console.warn('Pace voice update failed; recording continues', error); }
     try {
       if (!(await this.enabled())) return;
       const clock = announcementClock(run);
       const active = clock.confirmedActiveMs < 0 ? clock.activeMs : clock.confirmedActiveMs;
-      const native = nativeAnnouncer();
+      const native = voiceNativePort();
       native?.updateClock(clock.activeMs, clock.paused, clock.confirmedActiveMs);
       native?.updateDistance(run.distanceMeters);
       // A background callback can confirm stop *and* resume. Deliver all unseen
@@ -186,20 +192,20 @@ const VoiceAnnouncement = {
         if (event.state === 'AUTO_STOP' && !run.features?.autoStop || event.state === 'BREAK' && !run.features?.break) return;
         native?.transition(`${run.id}:${index}:${event.timestamp}:${event.state}`, event.state === 'AUTO_STOP' ? '停止しました' : event.state === 'BREAK' ? '休憩します' : '走行を再開します');
       });
-      const analysis = completedLapAnalysis(run, active);
+      const analysis = completedLapAnalysis(run, active, undefined, voiceDistancePolicy);
       if (!analysis) return;
       const message = formatAnnouncement(analysis.endMs, analysis.total.distanceMeters, analysis.lap, await this.items());
-      nativeAnnouncer()?.updateAnnouncement(analysis.index, message);
+      voiceNativePort()?.updateAnnouncement(analysis.index, message);
     } catch (error) { console.warn('Voice announcement update failed', error); }
   },
   async updateState(run: ActiveRun): Promise<void> {
     void voiceCuesPort.update(run);
-    if (!nativeAnnouncer()?.notifyBatch) return;
+    if (!voiceNativePort()?.notifyBatch) return;
     try { await queueGuidance(run, true); } catch (error) { console.warn('Early voice feedback failed; recording continues', error); }
   },
   updateDistance(distanceMeters: number): void {
     try {
-      nativeAnnouncer()?.updateDistance(distanceMeters);
+      voiceNativePort()?.updateDistance(distanceMeters);
     } catch (error) {
       console.warn('Voice announcement distance update failed', error);
     }
@@ -213,7 +219,7 @@ const VoiceAnnouncement = {
       if (pendingGuidance?.run.id === runId) pendingGuidance = undefined;
     }
     try {
-      nativeAnnouncer()?.stop();
+      voiceNativePort()?.stop();
     } catch (error) {
       console.warn('Voice announcement stop failed', error);
     }
@@ -241,7 +247,7 @@ function queueGuidance(run: ActiveRun, stateOnly = false): Promise<void> {
 }
 async function updateGuidance(run: ActiveRun, stateOnly: boolean) {
   if (run.endedAt || finishedRuns.has(run.id)) return;
-  const native = nativeAnnouncer();
+  const native = voiceNativePort();
   if (periodicPreference?.runId !== run.id) periodicPreference = { runId: run.id, value: await VoiceAnnouncement.enabled() };
   const periodic = periodicPreference.value;
   const clockSettings = await voiceClockPort.get();
@@ -306,7 +312,7 @@ async function updateGuidance(run: ActiveRun, stateOnly: boolean) {
   }
   if (workout) {
     const lapKey = `${run.id}:${Math.floor(run.distanceMeters / 1000)}:${run.events?.length ?? 0}`;
-    if (lapCache?.key !== lapKey) lapCache = { key: lapKey, laps: kilometerLaps(run, now) };
+    if (lapCache?.key !== lapKey) lapCache = { key: lapKey, laps: kilometerLaps(run, now, voiceDistancePolicy) };
     const clock = announcementClock(run);
     for (const lap of lapCache.laps) {
       if (clock.confirmedActiveMs >= 0 && lap.activeMs > clock.confirmedActiveMs) continue;
@@ -337,7 +343,7 @@ async function updateGuidance(run: ActiveRun, stateOnly: boolean) {
     let cursor: PacePeriodicCursor | undefined;
     try { cursor = JSON.parse(native?.pacePeriodicState?.(run.id, schedule.configKey) ?? 'null') ?? undefined; }
     catch { /* Native ledger unavailable: leave slots unacknowledged for retry. */ }
-    if (cursor) for (const interval of pacePeriodicSnapshots(run, now, cursor)) {
+    if (cursor) for (const interval of pacePeriodicSnapshots(run, now, cursor, voiceDistancePolicy)) {
       const id = `${run.id}:pace:${interval.configKey}:${interval.slot}`;
       // Do not use sentNotices here. Receipt/persistence ACK, not a JS send
       // attempt, owns deduplication and permits retry after a bridge failure.
@@ -360,7 +366,7 @@ async function updateGuidance(run: ActiveRun, stateOnly: boolean) {
     const clock = announcementClock(run);
     const verifiedMs = clock.confirmedActiveMs < 0 ? clock.activeMs : clock.confirmedActiveMs;
     const due = Math.floor(verifiedMs / FIVE_MINUTES_MS);
-    const analysis = due >= 1 && !sentNotices.has(`${run.id}:five:${due}`) ? completedLapAnalysis(run, verifiedMs) : null;
+    const analysis = due >= 1 && !sentNotices.has(`${run.id}:five:${due}`) ? completedLapAnalysis(run, verifiedMs, undefined, voiceDistancePolicy) : null;
     if (analysis) add(`five:${analysis.index}`, 'FIVE_MINUTES', formatAnnouncement(analysis.endMs, analysis.total.distanceMeters, analysis.lap, await VoiceAnnouncement.items()),
       activeBoundaryWallTime(run, analysis.endMs, now), 20000, 40,
       { spokenWindow: 'completed 5-minute active-time lap', spokenPaceSecPerKm: analysis.lap.secondsPerKm, spokenMarathonSec: analysis.lap.projectedTimeSeconds(42195), spokenLapDurationMs: analysis.lap.durationMs, timeLapMs: analysis.endMs, timeLapDistanceMeters: analysis.lap.distanceMeters, timeLap: analysis.lap, totalAtBoundary: analysis.total });

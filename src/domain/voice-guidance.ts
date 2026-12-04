@@ -34,11 +34,11 @@ export function lapDifferenceMessage(lap: number, total: number) {
     : `${lap?'今回のラップは':'合計では'}目標より${spokenDuration(n)}${n>0?(lap?'早かったです。':'早いです。'):(lap?'遅かったです。':'遅いです。')}`;
   return text(lap,true)+text(total,false);
 }
-export function kilometerLaps(run: ActiveRun, now: number) {
+export function kilometerLaps(run: ActiveRun, now: number, policy?: import('./measurement-profile').DistancePolicy) {
   const result: { km: number; activeMs: number; lapMs: number; targetLapSeconds: number | null; targetCumulativeSeconds: number | null; startActiveMs: number; startBoundary: BoundaryEdge | null; endBoundary: BoundaryEdge; lapSavings: number | null; cumulativeSavings: number | null; message: string }[] = [];
   let distance = 0, previousMs = 0, nextKm = 1;
   let previousBoundary: BoundaryEdge | null = null;
-  for (const edge of effectiveEdges(run, now)) {
+  for (const edge of effectiveEdges(run, now, policy)) {
     while (distance + edge.distanceMeters >= nextKm * 1000 && result.length < 200) {
       const activeMs = edge.startMs + (edge.endMs - edge.startMs) * (nextKm * 1000 - distance) / edge.distanceMeters;
       const lapMs = activeMs - previousMs;

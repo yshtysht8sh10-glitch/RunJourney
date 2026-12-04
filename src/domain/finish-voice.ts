@@ -4,9 +4,9 @@ import { kilometerLaps, spokenDuration } from './voice-guidance';
 import { lapDistanceSpeech } from '../utils/voice-format';
 
 /** Same saved record / effective model as the history and completion screens. */
-export function finishVoice(run: RunRecord) {
-  const metrics = runMetrics(run);
-  const laps = kilometerLaps(run, Date.parse(run.endedAt));
+export function finishVoice(run: RunRecord, policy?: import('./measurement-profile').DistancePolicy) {
+  const metrics = runMetrics(run, policy);
+  const laps = kilometerLaps(run, Date.parse(run.endedAt), policy);
   const last = laps.at(-1);
   const valid = metrics.distanceMeters >= 30 && metrics.activeRunningTime > 0;
   const parts = [run.achievement ? '目標に到達し、走行を終了しました' : '走行を終了しました',
