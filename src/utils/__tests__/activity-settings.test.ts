@@ -4,6 +4,9 @@ import { createGoalWarningSettings } from '@/repositories/goal-warning-settings'
 import { createRouteMapSettings } from '@/repositories/route-map-settings';
 import { createRunSettings } from '@/repositories/run-settings';
 import type { SettingsStore } from '@/repositories/storage';
+import { createPaceSettings } from '@/repositories/pace-settings';
+import { createRecoverySettings } from '@/repositories/recovery-settings';
+import { DEFAULT_PACE_SETTINGS } from '@/domain/pace-workout';
 
 function fixture() {
   const data = new Map<string, string>(); let fail = false;
@@ -48,4 +51,21 @@ test('goal warning caches and explicit namespace keys remain instance-local', as
   expect(await b.get()).toEqual(initial);
   expect(await createGoalWarningSettings(f.store, 'a').get()).toEqual({ ...initial, distanceMeters: 1000 });
   expect(f.data.has('b')).toBe(false);
+});
+
+test('PACE and recovery reuse validation while listeners and saved values remain local', async () => {
+  const a = fixture(), b = fixture(), recoveryA = createRecoverySettings(a.store), recoveryB = createRecoverySettings(b.store);
+  const listenerA = jest.fn(), listenerB = jest.fn();
+  const unsubscribe = recoveryA.subscribe(listenerA); recoveryB.subscribe(listenerB);
+  await recoveryA.save(true);
+  expect(listenerA).toHaveBeenCalledTimes(1); expect(listenerB).not.toHaveBeenCalled();
+  expect(await recoveryB.get()).toBe(false);
+  expect(await createRecoverySettings(a.store).get()).toBe(true);
+  unsubscribe(); await recoveryA.save(false); expect(listenerA).toHaveBeenCalledTimes(1);
+  const changed = { ...DEFAULT_PACE_SETTINGS, enabled: !DEFAULT_PACE_SETTINGS.enabled };
+  await createPaceSettings(a.store).save(changed);
+  expect(await createPaceSettings(a.store).get()).toEqual(changed);
+  expect(await createPaceSettings(b.store).get()).toEqual(DEFAULT_PACE_SETTINGS);
+  a.fail(); await expect(recoveryA.save(true)).rejects.toThrow('disk');
+  expect(listenerA).toHaveBeenCalledTimes(1);
 });
