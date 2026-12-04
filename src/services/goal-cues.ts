@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 import type { ActiveRun } from '../types/run';
-import { advanceCues,CUE_SETTINGS_KEY,DEFAULT_CUES,cueStateKey,cueLabel,validCueSettings,validCueState,type CueState,type CueSettings } from '../domain/goal-cues';
+import { advanceCues,cueStateKey,cueLabel,validCueState,type CueState,type CueSettings } from '../domain/goal-cues';
 import { goalRevision } from '../domain/run-notices';
 import { validFinishGoal } from '../domain/finish-goal';
 import { effectiveDistance,stateOf,timeModel } from '../utils/run-model';
@@ -83,7 +83,7 @@ const GoalCues={
   return inFlight;
  },
 };
-const liveSource:CueSource={run:()=>ports.repository.getActiveRun(),settings:()=>ports.settings.get(),db:ports.open};
+const liveSource:CueSource={run:()=>ports.repository.getActiveRun(),settings:()=>ports.settings.get(),db:ports.open,readSettings:reader=>ports.settings.readInTransaction(reader)};
 async function evaluate(id:string){return evaluateCueSource(id,liveSource);}
 /** Same reservation, freshness, coalescing context and native queue for live RUN and isolated probe. */
 async function evaluateCueSource(id:string,source:CueSource){
@@ -93,8 +93,7 @@ async function evaluateCueSource(id:string,source:CueSource){
  const run=await source.run();if(!run||run.id!==id||run.endedAt)return;
  const db=await source.db();
  const reserved=await db.atomic(async store=>{
-  const configText=await store.readSetting(CUE_SETTINGS_KEY),settings=configText?JSON.parse(configText):{...DEFAULT_CUES};
-  if(!validCueSettings(settings))throw Error('Invalid goal cue configuration');
+  const settings=await (source.readSettings??ports.settings.readInTransaction)(store);
   const now=Date.now(),sample=cueSample(run,now,ports.policy);
   const text=await store.readSetting(cueStateKey(id));const previous:CueState|null=text?JSON.parse(text):null;
   if(previous&&!validCueState(previous))throw Error('Invalid goal cue ledger');
@@ -126,6 +125,6 @@ async function evaluateCueSource(id:string,source:CueSource){
 }
 return { ...GoalCues, evaluateCueSource };
 }
-type CueSource={run():Promise<ActiveRun|null>;settings():Promise<CueSettings>;db():Promise<SqliteStore>;previewUntil?:number};
+type CueSource={run():Promise<ActiveRun|null>;settings():Promise<CueSettings>;db():Promise<SqliteStore>;previewUntil?:number;readSettings?:typeof GoalCueSettings.readInTransaction};
 export const GoalCues=createGoalCues({repository:RunRepository,settings:GoalCueSettings,open:()=>database()});
 export const evaluateCueSource=GoalCues.evaluateCueSource;
