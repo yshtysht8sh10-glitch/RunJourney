@@ -143,6 +143,8 @@ const VoiceAnnouncement = {
   },
   async setEnabled(enabled: boolean, activeRun: ActiveRun | null): Promise<void> {
     await voiceStoragePort.setItem(SETTING_KEY, enabled ? 'on' : 'off');
+    committedPreference = { revision: (committedPreference?.revision ?? 0) + 1, value: enabled };
+    if(!enabled)periodicCancellationEpoch++;
     if(!enabled)cancelPending(activeRun?.id,'PERIODIC_DISABLED','FIVE_MINUTES');
     if (periodicPreference) periodicPreference.value = enabled;
     if (!enabled && !activeRun?.paceWorkout?.voice) voiceAudioPort.stop();
@@ -235,6 +237,8 @@ let lastBatchState = '';
 let hintSession = { runId: '', active: false, lastAt: -Infinity, detectedAt: 0, lowSpeedAt: 0 };
 let pendingGuidance: { run: ActiveRun; stateOnly: boolean } | undefined;
 let periodicPreference: { runId: string; value: boolean } | undefined;
+let periodicCancellationEpoch = 0;
+let committedPreference: {revision:number;value:boolean}|undefined;
 const finishedRuns = new Set<string>();
 const pendingNotices = new Map<string,{runId:string;expiresAt:number;notice:Record<string,unknown>}>();
 function rememberNotice(id:string){sentNotices.add(id);if(sentNotices.size>2048)sentNotices.delete(sentNotices.values().next().value!);}
@@ -256,9 +260,17 @@ function queueGuidance(run: ActiveRun, stateOnly = false): Promise<void> {
   return guidanceInFlight;
 }
 async function updateGuidance(run: ActiveRun, stateOnly: boolean) {
+  const periodicEpoch = periodicCancellationEpoch;
   if (run.endedAt || finishedRuns.has(run.id)) return;
   const native = voiceNativePort();
-  if (periodicPreference?.runId !== run.id) periodicPreference = { runId: run.id, value: await VoiceAnnouncement.enabled() };
+  if (periodicPreference?.runId !== run.id) {
+    const revision = committedPreference?.revision ?? 0;
+    const stored = await VoiceAnnouncement.enabled();
+    // A cold read can complete after a newer durable UI write. Never let the
+    // stale result overwrite that write's in-memory preference.
+    periodicPreference = { runId: run.id, value: revision === (committedPreference?.revision ?? 0)
+      ? stored : committedPreference!.value };
+  }
   const periodic = periodicPreference.value;
   const clockSettings = await voiceClockPort.get();
   // Preference I/O may queue behind a long GPS checkpoint. Evaluate freshness
@@ -282,6 +294,7 @@ async function updateGuidance(run: ActiveRun, stateOnly: boolean) {
     else{notices.push(pending.notice);queuedIds.add(id);}
   }
   const add = (id: string, type: string, message: string, at: number, ttl: number, priority: number, data: object = {}) => {
+    if(finishedRuns.has(run.id)||type==='FIVE_MINUTES'&&periodicEpoch!==periodicCancellationEpoch)return;
     const key=`${run.id}:${id}`;
     if (sentNotices.has(key)||queuedIds.has(key)) return;
     if(pendingNotices.size>=2048){diagnosticLog('VOICE_DELIVERY_DEFERRED',key,'PENDING_CAPACITY',{runId:run.id});return;}
@@ -322,7 +335,12 @@ async function updateGuidance(run: ActiveRun, stateOnly: boolean) {
   const send = async () => {
     if (finishedRuns.has(run.id)) return;
     notices.forEach(n => { n.dispatchedAt = Date.now(); });
-    const dispatch=notices.splice(0);
+    // Async observation/item reads may overlap OFF or STOP. A removed
+    // reservation cannot be revived by the local list captured before I/O.
+    // Fixed PACE snapshots have a separate Native persistence/ACK contract.
+    const dispatch=notices.splice(0).filter(notice=>
+      (notice.data as {pacePeriodicSnapshot?:unknown}|undefined)?.pacePeriodicSnapshot
+      ||pendingNotices.get(String(notice.id))?.notice===notice);
     if(!native?.notifyBatch)throw Error('VOICE_BATCH_UNAVAILABLE');
     await native.notifyBatch(JSON.stringify({ ...(schedule ? { paceSchedule: schedule } : {}), clock: { ...clockSettings, startedAt: Date.parse(run.startedAt) }, notices: dispatch, recovery: recoveryGuidance(run, now), cancelCandidate: !candidate, paused: !running, state: stateOf(run), goalRevision: goalRevision(run), goalRevisionIndex: run.goalChanges?.length ?? 0, latestEventIndex: (run.events?.length ?? 0) - 1, runId: run.id }));
     for(const notice of dispatch){const id=String(notice.id);if(pendingNotices.delete(id))rememberNotice(id);}
