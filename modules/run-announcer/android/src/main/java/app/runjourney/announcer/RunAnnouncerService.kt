@@ -294,6 +294,39 @@ class RunAnnouncerService : Service(), TextToSpeech.OnInitListener {
         return
       }
     }
+    if (batch.has("measurementGeneration")) {
+      val allowed = try { ownerFile.exists() && MeasurementVoiceBinding.acceptsGeneration(
+        JSONObject(MeasurementOwnership(this).command("read")), runId, batch.opt("measurementGeneration")) }
+        catch (_: Exception) { false }
+      if (!allowed) return
+    }
+    val control = batch.optString("activityControl")
+    if (control.isNotBlank()) {
+      val allowed = try { ownerFile.exists() && MeasurementVoiceBinding.acceptsControl(
+        JSONObject(MeasurementOwnership(this).command("read")), batch) } catch (_: Exception) { false }
+      if (!allowed) {
+        val rejected = batch.optJSONArray("notices") ?: JSONArray()
+        (0 until rejected.length()).forEach { audit(rejected.getJSONObject(it), "CANCELLED_ACTIVITY_CONTROL") }
+        return
+      }
+      if (control == "start") {
+        val started = batch.optLong("activityStartedAt", -1)
+        val interval = batch.optLong("activityIntervalMs", -1)
+        if (started < 0 || interval < 60_000) return
+        batchMode = true
+        startPeriodicSession(started, interval)
+        handler.removeCallbacks(tick); handler.post(tick)
+        return
+      } else if (control == "clock") {
+        preferences.edit().putLong("activeMs", batch.getLong("activeMs"))
+          .putLong("clockUpdatedMs", System.currentTimeMillis()).putBoolean("paused", batch.optBoolean("paused"))
+          .putLong("confirmedActiveMs", batch.getLong("confirmedActiveMs")).apply()
+        return
+      } else if (control == "distance") {
+        preferences.edit().putFloat("distanceMeters", batch.getDouble("distanceMeters").toFloat()).apply()
+        return
+      } else preferences.edit().putBoolean("running", false).putBoolean("workoutAllowed", false).apply()
+    }
     if(batch.optBoolean("cyclingEnd") && batchRunId.isNotBlank() && batchRunId != runId) return
     batchMode = true
     if (batch.optString("activity") == "cycling" && (batch.optBoolean("cyclingEnd") && batch.optBoolean("ended") || !batch.optBoolean("cyclingVoiceEnabled",true)))
@@ -508,6 +541,15 @@ class RunAnnouncerService : Service(), TextToSpeech.OnInitListener {
     }
   }
 
+  private fun startPeriodicSession(started: Long, interval: Long) {
+    val previous = preferences.getLong("startedAtMs", 0)
+    preferences.edit().putBoolean("running", true).putLong("startedAtMs", started)
+      .putLong("intervalMs", interval)
+      .putInt("lastAnnouncement", if (previous == started) preferences.getInt("lastAnnouncement", 0) else 0)
+      .putInt("messageInterval", if (previous == started) preferences.getInt("messageInterval", -1) else -1)
+      .apply()
+  }
+
   override fun onCreate() {
     super.onCreate()
     // Only generated speech, never microphone PCM or backup files.
@@ -532,12 +574,7 @@ class RunAnnouncerService : Service(), TextToSpeech.OnInitListener {
     val testing = intent?.action == ACTION_TEST || workout || batch || feedback
     if (intent?.action == ACTION_START) {
       val started = intent.getLongExtra("startedAtMs", System.currentTimeMillis())
-      val previous = preferences.getLong("startedAtMs", 0)
-      preferences.edit().putBoolean("running", true).putLong("startedAtMs", started)
-        .putLong("intervalMs", intent.getLongExtra("intervalMs", 300_000))
-        .putInt("lastAnnouncement", if (previous == started) preferences.getInt("lastAnnouncement", 0) else 0)
-        .putInt("messageInterval", if (previous == started) preferences.getInt("messageInterval", -1) else -1)
-        .apply()
+      startPeriodicSession(started, intent.getLongExtra("intervalMs", 300_000))
     }
     if (!preferences.getBoolean("running", false) && !testing) {
       stopSelf()
@@ -562,7 +599,11 @@ class RunAnnouncerService : Service(), TextToSpeech.OnInitListener {
       return START_NOT_STICKY
     }
     if (batch) {
+      val wasRunning = preferences.getBoolean("running", false)
       receiveBatch(intent?.getStringExtra("payload") ?: "{}")
+      if (!wasRunning && preferences.getBoolean("running", false)) {
+        wakeLock?.let { if (it.isHeld) it.release(); it.acquire() }
+      }
       return START_NOT_STICKY
     }
     if (testing) {

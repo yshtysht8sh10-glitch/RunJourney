@@ -1,6 +1,7 @@
 package app.runjourney.announcer
 
 import android.content.Intent
+import org.json.JSONObject
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -151,6 +152,14 @@ class RunAnnouncerModule : Module() {
     Function("markerControl") { action: String -> RunMarkerService.control(requireNotNull(appContext.reactContext), action) }
     Function("markerStats") { RunMarkerService.stats(requireNotNull(appContext.reactContext)) }
     AsyncFunction("markerRead") { promise: Promise -> RunMarkerService.read(requireNotNull(appContext.reactContext), promise) }
+    Function("activityVoiceVersion") { 1 }
+    Function("finishActivityGoalCues") { runId: String, generation: Double ->
+      val context = requireNotNull(appContext.reactContext)
+      val allowed = try { generation.isFinite() && generation == generation.toLong().toDouble() &&
+        MeasurementVoiceBinding.acceptsFence(JSONObject(MeasurementOwnership(context).command("read")), runId, generation.toLong()) }
+        catch (_: Exception) { false }
+      allowed && GoalCueFence.finish(context, runId)
+    }
     Function("notifyBatch") { payload: String ->
       val context = requireNotNull(appContext.reactContext)
       val intent = Intent(context, RunAnnouncerService::class.java).apply {
