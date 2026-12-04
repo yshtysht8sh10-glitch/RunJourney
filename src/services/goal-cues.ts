@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 import type { ActiveRun } from '../types/run';
-import { advanceCues,CUE_SETTINGS_KEY,DEFAULT_CUES,cueStateKey,cueLabel,validCueSettings,validCueState,type CueState,type CueSettings } from '../domain/goal-cues';
+import { advanceCues,cueStateKey,cueLabel,validCueState,type CueState,type CueSettings } from '../domain/goal-cues';
 import { goalRevision } from '../domain/run-notices';
 import { validFinishGoal } from '../domain/finish-goal';
 import { effectiveDistance,stateOf,timeModel } from '../utils/run-model';
@@ -9,30 +9,32 @@ import { database } from '../repositories/database';
 import type { SqliteStore } from '../repositories/sqlite-store';
 import { GoalCueSettings } from '../repositories/goal-cue-settings';
 import { diagnosticLog } from './diagnostic-log';
+import type { DistancePolicy } from '../domain/measurement-profile';
 const native=()=>Platform.OS==='android'?
  // eslint-disable-next-line @typescript-eslint/no-require-imports
  require('../../modules/run-announcer').default as typeof import('../../modules/run-announcer').default:null;
-export function cueSample(run:ActiveRun,now:number){
+export function cueSample(run:ActiveRun,now:number,policy?:DistancePolicy){
  const g=run.finishGoal,valid=validFinishGoal(g)&&g.kind!=='manual';
  const kind=valid&&g.kind==='time'?'time' as const:'distance' as const;
  return {runId:run.id,revision:goalRevision(run),epoch:run.goalChanges?.length??0,kind,
   target:valid?(g.kind==='distance'?g.meters:g.activeMs/1000):0,
-  progress:kind==='distance'?effectiveDistance(run):timeModel(run,now).activeRunningTime/1000,
+  progress:kind==='distance'?effectiveDistance(run,policy):timeModel(run,now).activeRunningTime/1000,
   at:now,sourceAt:kind==='distance'?(run.points.at(-1)?.timestamp??Date.parse(run.startedAt)):now,
   running:stateOf(run)==='RUNNING',enabled:valid&&!run.endedAt&&run.finishAutoEnabled!==false};
 }
-export function cueContext(run:ActiveRun,settings:CueSettings,now:number){
- const s=cueSample(run,now),remaining=s.target-s.progress;
+export function cueContext(run:ActiveRun,settings:CueSettings,now:number,policy?:DistancePolicy){
+ const s=cueSample(run,now,policy),remaining=s.target-s.progress;
  return {at:now,version:settings.version,turnaround:settings.turnaround,countdown:settings.countdown,enabled:s.enabled,running:s.running,
   revision:s.revision,kind:s.kind,remaining,label:cueLabel(remaining),deadline: s.kind==='time'&&s.running?now+remaining*1000:0,
   suppressWarning:s.enabled&&settings.countdown&&remaining>0&&remaining<=(s.kind==='distance'?200:60)};
 }
+export function createGoalCues(ports:{repository:Pick<typeof RunRepository,'getActiveRun'>;settings:typeof GoalCueSettings;open:()=>Promise<SqliteStore>;policy?:DistancePolicy}) {
 let pending:string|undefined,inFlight:Promise<void>|undefined;
 const endedRuns=new Set<string>();
 const nativeContexts=new Map<string,string>(),inactiveConfigs=new Map<string,number>();
 const decisions=new Map<string,string>();
 let previewing=false;
-export const GoalCues={
+const GoalCues={
  async probe(kind:'distance'|'time'){
   if(previewing)throw Error('試聴が終了するまでお待ちください');
   previewing=true;
@@ -41,7 +43,7 @@ export const GoalCues={
  },
  async preview(kind:'half-distance'|'half-time'|'countdown-distance'|'countdown-time') {
   if(previewing)throw Error('試聴が終了するまでお待ちください');
-  if(await RunRepository.getActiveRun())throw Error('走行中はこのテストを使えません');
+  if(await ports.repository.getActiveRun())throw Error('走行中はこのテストを使えません');
   if(previewing)throw Error('試聴が終了するまでお待ちください');
   const n=native();if(n?.diagnostics?.().running)throw Error('音声サービスが走行中です。終了を確認してください');
   previewing=true;
@@ -53,7 +55,7 @@ export const GoalCues={
   const frames=countdown?(time?[60,50,10]:[200,190,10]):[sample.target/2];
   try {
    for(const label of frames){
-    if(await RunRepository.getActiveRun())break;
+    if(await ports.repository.getActiveRun())break;
     const now=Date.now(),progress=countdown?sample.target-label:label;
     const result=advanceCues(state,{...sample,progress,at:now,sourceAt:now},settings);state=result.state;
     for(const d of result.decisions)diagnosticLog('GOAL_CUE_DECISION',id+':'+d.reason,d.reason,{runId:id,simulation:true,labels:d.labels});
@@ -64,7 +66,7 @@ export const GoalCues={
     await new Promise(resolve=>setTimeout(resolve,countdown?4000:9000));
    }
   } finally {
-   try{if(!(await RunRepository.getActiveRun())){
+   try{if(!(await ports.repository.getActiveRun())){
     try{const marked=n?.finishGoalCues?.(id);diagnosticLog('GOAL_CUE_PREVIEW',id,'FINISHED',{runId:id,simulation:true,nativeEndFence:marked===true});}
     finally{n?.stop();}
    }}finally{previewing=false;}
@@ -81,20 +83,18 @@ export const GoalCues={
   return inFlight;
  },
 };
-type CueSource={run():Promise<ActiveRun|null>;settings():Promise<CueSettings>;db():Promise<SqliteStore>;previewUntil?:number};
-const liveSource:CueSource={run:()=>RunRepository.getActiveRun(),settings:()=>GoalCueSettings.get(),db:database};
+const liveSource:CueSource={run:()=>ports.repository.getActiveRun(),settings:()=>ports.settings.get(),db:ports.open,readSettings:reader=>ports.settings.readInTransaction(reader)};
 async function evaluate(id:string){return evaluateCueSource(id,liveSource);}
 /** Same reservation, freshness, coalescing context and native queue for live RUN and isolated probe. */
-export async function evaluateCueSource(id:string,source:CueSource){
+async function evaluateCueSource(id:string,source:CueSource){
  if(endedRuns.has(id))return;
  const initialSettings=await source.settings();
  if(!initialSettings.turnaround&&!initialSettings.countdown&&(initialSettings.version===0||inactiveConfigs.get(id)===initialSettings.version))return;
  const run=await source.run();if(!run||run.id!==id||run.endedAt)return;
  const db=await source.db();
  const reserved=await db.atomic(async store=>{
-  const configText=await store.readSetting(CUE_SETTINGS_KEY),settings=configText?JSON.parse(configText):{...DEFAULT_CUES};
-  if(!validCueSettings(settings))throw Error('Invalid goal cue configuration');
-  const now=Date.now(),sample=cueSample(run,now);
+  const settings=await (source.readSettings??ports.settings.readInTransaction)(store);
+  const now=Date.now(),sample=cueSample(run,now,ports.policy);
   const text=await store.readSetting(cueStateKey(id));const previous:CueState|null=text?JSON.parse(text):null;
   if(previous&&!validCueState(previous))throw Error('Invalid goal cue ledger');
   const result=advanceCues(previous,sample,settings);
@@ -107,7 +107,7 @@ export async function evaluateCueSource(id:string,source:CueSource){
  const latest=await source.run();if(!latest||latest.id!==id||latest.endedAt)return;
  const freshSettings=await source.settings();
  if(endedRuns.has(id))return;
- const now=Date.now(),context=cueContext(latest,freshSettings,now);
+ const now=Date.now(),context=cueContext(latest,freshSettings,now,ports.policy);
  const notices=(freshSettings.version===settings.version?result.events:[]).map(event=>{
   const eventId=id+':'+event.type+':'+sample.revision+':'+event.label;
   const ttl=event.type==='GOAL_COUNTDOWN'?3000:8000;
@@ -123,3 +123,8 @@ export async function evaluateCueSource(id:string,source:CueSource){
   latestEventIndex:(latest.events?.length??0)-1,goalRevision:goalRevision(latest),goalRevisionIndex:latest.goalChanges?.length??0,cueContext:context,notices}));
  nativeContexts.set(id,signature);if(!freshSettings.turnaround&&!freshSettings.countdown)inactiveConfigs.set(id,freshSettings.version);
 }
+return { ...GoalCues, evaluateCueSource };
+}
+type CueSource={run():Promise<ActiveRun|null>;settings():Promise<CueSettings>;db():Promise<SqliteStore>;previewUntil?:number;readSettings?:typeof GoalCueSettings.readInTransaction};
+export const GoalCues=createGoalCues({repository:RunRepository,settings:GoalCueSettings,open:()=>database()});
+export const evaluateCueSource=GoalCues.evaluateCueSource;
