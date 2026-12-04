@@ -28,7 +28,8 @@ export function cueContext(run:ActiveRun,settings:CueSettings,now:number,policy?
   revision:s.revision,kind:s.kind,remaining,label:cueLabel(remaining),deadline: s.kind==='time'&&s.running?now+remaining*1000:0,
   suppressWarning:s.enabled&&settings.countdown&&remaining>0&&remaining<=(s.kind==='distance'?200:60)};
 }
-export function createGoalCues(ports:{repository:Pick<typeof RunRepository,'getActiveRun'>;settings:typeof GoalCueSettings;open:()=>Promise<SqliteStore>;policy?:DistancePolicy}) {
+export function createGoalCues(ports:{repository:Pick<typeof RunRepository,'getActiveRun'>;settings:typeof GoalCueSettings;open:()=>Promise<SqliteStore>;policy?:DistancePolicy;announcer?:typeof native}) {
+const cueNativePort=ports.announcer??native;
 let pending:string|undefined,inFlight:Promise<void>|undefined;
 const endedRuns=new Set<string>();
 const nativeContexts=new Map<string,string>(),inactiveConfigs=new Map<string,number>();
@@ -45,7 +46,7 @@ const GoalCues={
   if(previewing)throw Error('試聴が終了するまでお待ちください');
   if(await ports.repository.getActiveRun())throw Error('走行中はこのテストを使えません');
   if(previewing)throw Error('試聴が終了するまでお待ちください');
-  const n=native();if(n?.diagnostics?.().running)throw Error('音声サービスが走行中です。終了を確認してください');
+  const n=cueNativePort();if(n?.diagnostics?.().running)throw Error('音声サービスが走行中です。終了を確認してください');
   previewing=true;
   const start=Date.now(),id='preview-cues-'+start,time=kind.endsWith('time'),countdown=kind.startsWith('countdown');
   const run:ActiveRun={id,startedAt:new Date(start).toISOString(),createdAt:'',updatedAt:'',points:[],distanceMeters:0,finishGoal:time?{kind:'time',activeMs:3600000}:{kind:'distance',meters:7000}};
@@ -74,7 +75,7 @@ const GoalCues={
  },
  stop(id:string){
   endedRuns.add(id);if(pending===id)pending=undefined;
-  try{if(native()?.finishGoalCues?.(id)===false)diagnosticLog('GOAL_CUE_DECISION',id+':end','END_FENCE_WRITE_FAILED',{runId:id});}
+  try{if(cueNativePort()?.finishGoalCues?.(id)===false)diagnosticLog('GOAL_CUE_DECISION',id+':end','END_FENCE_WRITE_FAILED',{runId:id});}
   catch{diagnosticLog('GOAL_CUE_DECISION',id+':end','END_FENCE_WRITE_FAILED',{runId:id});}
  },
  update(run:ActiveRun):Promise<void>{
@@ -118,7 +119,7 @@ async function evaluateCueSource(id:string,source:CueSource){
  }).filter((n):n is NonNullable<typeof n>=>n!==null);
  const signature=JSON.stringify([context.revision,context.version,context.running,context.enabled,context.suppressWarning,context.countdown&&context.remaining<=(context.kind==='distance'?200:60)?context.label:null]);
  if(!notices.length&&nativeContexts.get(id)===signature)return;
- await native()?.notifyBatch?.(JSON.stringify({runId:id,state:stateOf(latest),paused:stateOf(latest)!=='RUNNING',ended:false,
+ await cueNativePort()?.notifyBatch?.(JSON.stringify({runId:id,state:stateOf(latest),paused:stateOf(latest)!=='RUNNING',ended:false,
   previewLeaseMs:source.previewUntil&&!nativeContexts.has(id)?Math.max(1,source.previewUntil-now):0,
   latestEventIndex:(latest.events?.length??0)-1,goalRevision:goalRevision(latest),goalRevisionIndex:latest.goalChanges?.length??0,cueContext:context,notices}));
  nativeContexts.set(id,signature);if(!freshSettings.turnaround&&!freshSettings.countdown)inactiveConfigs.set(id,freshSettings.version);
