@@ -20,7 +20,7 @@ import { lapDifferenceMessage, activeBoundaryWallTime, kilometerLaps, recoveryGu
 import { RunRepository } from '@/repositories/run-repository';
 import { validPaceState, validPaceLapState } from '@/domain/pace-workout';
 
-const SETTING_KEY = '@runjourney/voice-announcement/v1';
+import { VOICE_SETTING_KEY as SETTING_KEY } from '@/repositories/activity-settings-keys';
 // Keep the trigger separate from the UI so distance and other intervals can be added later.
 const FIVE_MINUTES_MS = DEFAULT_LAP_MS;
 const ITEMS_KEY = '@runjourney/voice-items/v1';
@@ -39,6 +39,7 @@ export type ActivityVoiceDependencies = {
   distancePolicy?: import('../domain/measurement-profile').DistancePolicy;
   announcer?: typeof nativeAnnouncer;
   defaultItems?: VoiceItems;
+  speedBasis?: 'lap'|'total';
   repository: Pick<typeof RunRepository, 'getRecentObservations' | 'getActiveRun'>;
   storage: Pick<typeof SettingsStorage, 'getItem' | 'setItem'>;
   clockSettings: typeof ClockSettingsRepository;
@@ -135,13 +136,16 @@ const VoiceAnnouncement = {
   async test(): Promise<void> {
     const items = await this.items();
     const lap = analyzePace(15 * 60_000, 20 * 60_000, 826.73);
-    voiceNativePort()?.test(formatAnnouncement(20 * 60_000, 3200, lap, items));
+    voiceNativePort()?.test(formatAnnouncement(20 * 60_000, 3200, lap, items, dependencies.speedBasis));
   },
   async enabled(): Promise<boolean> {
     return (await voiceStoragePort.getItem(SETTING_KEY)) === 'on';
   },
   async setEnabled(enabled: boolean, activeRun: ActiveRun | null): Promise<void> {
     await voiceStoragePort.setItem(SETTING_KEY, enabled ? 'on' : 'off');
+    committedPreference = { revision: (committedPreference?.revision ?? 0) + 1, value: enabled };
+    if(!enabled)periodicCancellationEpoch++;
+    if(!enabled)cancelPending(activeRun?.id,'PERIODIC_DISABLED','FIVE_MINUTES');
     if (periodicPreference) periodicPreference.value = enabled;
     if (!enabled && !activeRun?.paceWorkout?.voice) voiceAudioPort.stop();
     if (enabled && activeRun) this.start(activeRun);
@@ -194,7 +198,7 @@ const VoiceAnnouncement = {
       });
       const analysis = completedLapAnalysis(run, active, undefined, voiceDistancePolicy);
       if (!analysis) return;
-      const message = formatAnnouncement(analysis.endMs, analysis.total.distanceMeters, analysis.lap, await this.items());
+      const message = formatAnnouncement(analysis.endMs, analysis.total.distanceMeters, analysis.lap, await this.items(), dependencies.speedBasis);
       voiceNativePort()?.updateAnnouncement(analysis.index, message);
     } catch (error) { console.warn('Voice announcement update failed', error); }
   },
@@ -211,6 +215,7 @@ const VoiceAnnouncement = {
     }
   },
   stop(runId?: string): void {
+    cancelPending(runId,'RUN_STOPPED');
     if (!runId) voiceAudioPort.stop();
     if (runId) {
       voiceCuesPort.stop(runId);
@@ -232,7 +237,16 @@ let lastBatchState = '';
 let hintSession = { runId: '', active: false, lastAt: -Infinity, detectedAt: 0, lowSpeedAt: 0 };
 let pendingGuidance: { run: ActiveRun; stateOnly: boolean } | undefined;
 let periodicPreference: { runId: string; value: boolean } | undefined;
+let periodicCancellationEpoch = 0;
+let committedPreference: {revision:number;value:boolean}|undefined;
 const finishedRuns = new Set<string>();
+const pendingNotices = new Map<string,{runId:string;expiresAt:number;notice:Record<string,unknown>}>();
+function rememberNotice(id:string){sentNotices.add(id);if(sentNotices.size>2048)sentNotices.delete(sentNotices.values().next().value!);}
+function cancelPending(runId:string|undefined,reason:string,type?:string){
+ for(const [id,pending] of pendingNotices)if((!runId||pending.runId===runId)&&(!type||pending.notice.type===type)){
+  pendingNotices.delete(id);rememberNotice(id);diagnosticLog('VOICE_DELIVERY_CANCELLED',id,reason,{runId:pending.runId,notificationType:pending.notice.type});
+ }
+}
 let guidanceInFlight: Promise<void> | undefined;
 /** Coalesce callbacks while storage is busy instead of accumulating stale speech. */
 function queueGuidance(run: ActiveRun, stateOnly = false): Promise<void> {
@@ -246,9 +260,17 @@ function queueGuidance(run: ActiveRun, stateOnly = false): Promise<void> {
   return guidanceInFlight;
 }
 async function updateGuidance(run: ActiveRun, stateOnly: boolean) {
+  const periodicEpoch = periodicCancellationEpoch;
   if (run.endedAt || finishedRuns.has(run.id)) return;
   const native = voiceNativePort();
-  if (periodicPreference?.runId !== run.id) periodicPreference = { runId: run.id, value: await VoiceAnnouncement.enabled() };
+  if (periodicPreference?.runId !== run.id) {
+    const revision = committedPreference?.revision ?? 0;
+    const stored = await VoiceAnnouncement.enabled();
+    // A cold read can complete after a newer durable UI write. Never let the
+    // stale result overwrite that write's in-memory preference.
+    periodicPreference = { runId: run.id, value: revision === (committedPreference?.revision ?? 0)
+      ? stored : committedPreference!.value };
+  }
   const periodic = periodicPreference.value;
   const clockSettings = await voiceClockPort.get();
   // Preference I/O may queue behind a long GPS checkpoint. Evaluate freshness
@@ -257,16 +279,28 @@ async function updateGuidance(run: ActiveRun, stateOnly: boolean) {
   const workout = validPaceLapState(run.paceWorkout) && run.paceWorkout.voice;
   const fixedPace = (native?.pacePeriodicVersion?.() ?? 0) >= 1;
   const schedule = fixedPace ? paceSchedule(run) : undefined;
-  if (!periodic && !workout && !clockSettings.enabled && !schedule) return;
+  if(!periodic&&!workout)cancelPending(run.id,'GUIDANCE_DISABLED');
+  else{
+    if(!periodic)cancelPending(run.id,'PERIODIC_DISABLED','FIVE_MINUTES');
+    if(!workout)for(const type of ['KILOMETER_LAP','PACE_WARNING','WORKOUT_GOAL'])cancelPending(run.id,'WORKOUT_DISABLED',type);
+  }
+  if (!periodic && !workout && !clockSettings.enabled && !schedule){cancelPending(run.id,'VOICE_DISABLED');return;}
   if (hintSession.runId !== run.id) hintSession = { runId: run.id, active: false, lastAt: -Infinity, detectedAt: 0, lowSpeedAt: 0 };
   const snapshot = voiceSnapshot(run, now);
   const notices: Record<string, unknown>[] = [];
+  const queuedIds=new Set<string>();
+  for(const [id,pending] of pendingNotices)if(pending.runId===run.id){
+    if(now>pending.expiresAt){pendingNotices.delete(id);rememberNotice(id);diagnosticLog('VOICE_DELIVERY_EXPIRED',id,'ORIGINAL_DEADLINE',{runId:run.id,notificationType:pending.notice.type,expiresAt:pending.expiresAt});}
+    else{notices.push(pending.notice);queuedIds.add(id);}
+  }
   const add = (id: string, type: string, message: string, at: number, ttl: number, priority: number, data: object = {}) => {
-    if (sentNotices.has(`${run.id}:${id}`)) return;
-    sentNotices.add(`${run.id}:${id}`);
-    if (sentNotices.size > 2048) sentNotices.delete(sentNotices.values().next().value!);
+    if(finishedRuns.has(run.id)||type==='FIVE_MINUTES'&&periodicEpoch!==periodicCancellationEpoch)return;
+    const key=`${run.id}:${id}`;
+    if (sentNotices.has(key)||queuedIds.has(key)) return;
+    if(pendingNotices.size>=2048){diagnosticLog('VOICE_DELIVERY_DEFERRED',key,'PENDING_CAPACITY',{runId:run.id});return;}
     diagnosticLog('VOICE_GENERATED', run.id + ':' + id, type, { runId: run.id, generatedAt: now, sourceAt: at, expiresAt: at + ttl, minimumPaceIntervalSec: run.paceWorkout?.voiceIntervalSec ?? null });
-    notices.push({ id: `${run.id}:${id}`, type, message, generatedAt: now, queuedAt: now, expiresAt: at + ttl, priority, data: { ...snapshot, ...data } });
+    const notice=JSON.parse(JSON.stringify({ id: key, type, message, generatedAt: now, queuedAt: now, expiresAt: at + ttl, priority, data: { ...snapshot, ...data } }));
+    pendingNotices.set(key,{runId:run.id,expiresAt:at+ttl,notice});queuedIds.add(key);notices.push(notice);
   };
   const running = stateOf(run) === 'RUNNING' && !run.endedAt;
   const observations = (await voiceRepositoryPort.getRecentObservations(4000, now)).slice(-6).map(p => ({ ...p, accuracy: p.accuracy ?? undefined, speed: p.speed ?? undefined }));
@@ -301,7 +335,15 @@ async function updateGuidance(run: ActiveRun, stateOnly: boolean) {
   const send = async () => {
     if (finishedRuns.has(run.id)) return;
     notices.forEach(n => { n.dispatchedAt = Date.now(); });
-    await native?.notifyBatch?.(JSON.stringify({ ...(schedule ? { paceSchedule: schedule } : {}), clock: { ...clockSettings, startedAt: Date.parse(run.startedAt) }, notices: notices.splice(0), recovery: recoveryGuidance(run, now), cancelCandidate: !candidate, paused: !running, state: stateOf(run), goalRevision: goalRevision(run), goalRevisionIndex: run.goalChanges?.length ?? 0, latestEventIndex: (run.events?.length ?? 0) - 1, runId: run.id }));
+    // Async observation/item reads may overlap OFF or STOP. A removed
+    // reservation cannot be revived by the local list captured before I/O.
+    // Fixed PACE snapshots have a separate Native persistence/ACK contract.
+    const dispatch=notices.splice(0).filter(notice=>
+      (notice.data as {pacePeriodicSnapshot?:unknown}|undefined)?.pacePeriodicSnapshot
+      ||pendingNotices.get(String(notice.id))?.notice===notice);
+    if(!native?.notifyBatch)throw Error('VOICE_BATCH_UNAVAILABLE');
+    await native.notifyBatch(JSON.stringify({ ...(schedule ? { paceSchedule: schedule } : {}), clock: { ...clockSettings, startedAt: Date.parse(run.startedAt) }, notices: dispatch, recovery: recoveryGuidance(run, now), cancelCandidate: !candidate, paused: !running, state: stateOf(run), goalRevision: goalRevision(run), goalRevisionIndex: run.goalChanges?.length ?? 0, latestEventIndex: (run.events?.length ?? 0) - 1, runId: run.id }));
+    for(const notice of dispatch){const id=String(notice.id);if(pendingNotices.delete(id))rememberNotice(id);}
     lastBatchState = batchState;
   };
   // State feedback must leave JS before kilometer interpolation or voice-item I/O.
@@ -367,7 +409,7 @@ async function updateGuidance(run: ActiveRun, stateOnly: boolean) {
     const verifiedMs = clock.confirmedActiveMs < 0 ? clock.activeMs : clock.confirmedActiveMs;
     const due = Math.floor(verifiedMs / FIVE_MINUTES_MS);
     const analysis = due >= 1 && !sentNotices.has(`${run.id}:five:${due}`) ? completedLapAnalysis(run, verifiedMs, undefined, voiceDistancePolicy) : null;
-    if (analysis) add(`five:${analysis.index}`, 'FIVE_MINUTES', formatAnnouncement(analysis.endMs, analysis.total.distanceMeters, analysis.lap, await VoiceAnnouncement.items()),
+    if (analysis) add(`five:${analysis.index}`, 'FIVE_MINUTES', formatAnnouncement(analysis.endMs, analysis.total.distanceMeters, analysis.lap, await VoiceAnnouncement.items(), dependencies.speedBasis),
       activeBoundaryWallTime(run, analysis.endMs, now), 20000, 40,
       { spokenWindow: 'completed 5-minute active-time lap', spokenPaceSecPerKm: analysis.lap.secondsPerKm, spokenMarathonSec: analysis.lap.projectedTimeSeconds(42195), spokenLapDurationMs: analysis.lap.durationMs, timeLapMs: analysis.endMs, timeLapDistanceMeters: analysis.lap.distanceMeters, timeLap: analysis.lap, totalAtBoundary: analysis.total });
   }

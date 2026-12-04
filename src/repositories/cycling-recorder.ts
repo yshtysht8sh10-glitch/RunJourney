@@ -10,7 +10,7 @@ export type CyclingDraft = ActiveRun & { cyclingSettings: CyclingSettings };
 /** Compatibility API only. The shared repository owns every decision and write.
  * lastView is a UI snapshot, never a second recorder or source of persistence. */
 export class CyclingRecorder {
-  private readonly repository: ReturnType<typeof createActivityRepository>;
+  readonly repository: ReturnType<typeof createActivityRepository>;
   private lastView: CyclingDraft | null = null;
   constructor(open: () => Promise<SqliteStore>) {
     this.repository = createActivityRepository(open, { profile: CYCLING_PROFILE,
