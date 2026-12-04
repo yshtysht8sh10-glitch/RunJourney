@@ -284,7 +284,6 @@ async function updateGuidance(run: ActiveRun, stateOnly: boolean) {
   const add = (id: string, type: string, message: string, at: number, ttl: number, priority: number, data: object = {}) => {
     const key=`${run.id}:${id}`;
     if (sentNotices.has(key)||queuedIds.has(key)) return;
-    if(now>at+ttl){rememberNotice(key);diagnosticLog('VOICE_GENERATION_SKIPPED',key,'ORIGINAL_DEADLINE',{runId:run.id,notificationType:type,sourceAt:at,expiresAt:at+ttl});return;}
     if(pendingNotices.size>=2048){diagnosticLog('VOICE_DELIVERY_DEFERRED',key,'PENDING_CAPACITY',{runId:run.id});return;}
     diagnosticLog('VOICE_GENERATED', run.id + ':' + id, type, { runId: run.id, generatedAt: now, sourceAt: at, expiresAt: at + ttl, minimumPaceIntervalSec: run.paceWorkout?.voiceIntervalSec ?? null });
     const notice=JSON.parse(JSON.stringify({ id: key, type, message, generatedAt: now, queuedAt: now, expiresAt: at + ttl, priority, data: { ...snapshot, ...data } }));
