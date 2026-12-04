@@ -37,13 +37,20 @@ test('another sport and a newer generation reject stale controls and packets',as
  f.setOwner({...owner,binding:{...owner.binding!,purpose:'running',databaseKey:'runjourney.sqlite'}});
  bridge.stop();await f.adapter.flush();expect(f.notifyBatch).not.toHaveBeenCalled();expect(f.report).toHaveBeenCalled();
 });
-test('terminal packets after owner ACK omit stale generation and preview is bounded to idle',async()=>{
+test('terminal packets retain generation after owner ACK and preview is bounded to idle',async()=>{
  const f=fixture(),bridge=f.adapter.forRun('same-id',4);
  f.setOwner({version:1,generation:4,leases:{},binding:null});
  await bridge.notifyBatch!(JSON.stringify({runId:'same-id',ended:true,notices:[]}));
- expect(f.packets()[0].measurementGeneration).toBeUndefined();expect(f.packets()[0].cyclingEnd).toBe(true);
+ expect(f.packets()[0].measurementGeneration).toBe(4);expect(f.packets()[0].cyclingEnd).toBe(true);
  bridge.test('試聴');await f.adapter.flush();expect(f.packets()[1].runId).toMatch(/^preview-cues-cycling-/);
  expect(f.packets()[1].previewLeaseMs).toBe(30000);expect(f.native.test).not.toHaveBeenCalled();
+});
+test('an old terminal cannot cancel idle preview after a newer generation has ended',async()=>{
+ const f=fixture(),old=f.adapter.forRun('same-id',4);
+ f.setOwner({version:1,generation:5,leases:{},binding:null});
+ old.test('試聴');await f.adapter.flush();const before=f.notifyBatch.mock.calls.length;
+ await expect(old.notifyBatch!(JSON.stringify({runId:'same-id',ended:true,notices:[]}))).rejects.toThrow('GENERATION');
+ expect(f.notifyBatch).toHaveBeenCalledTimes(before);
 });
 test('failed delivery is retriable and old Native builds fail closed',async()=>{
  const f=fixture(),bridge=f.adapter.forRun('same-id',4),packet=JSON.stringify({runId:'same-id',notices:[]});

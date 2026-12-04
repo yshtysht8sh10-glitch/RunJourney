@@ -37,6 +37,17 @@ class ActivityVoiceControlTest {
       assertEquals(before, preferences.all)
       receive.invoke(service, JSONObject(packet.toString()).put("activityControl", "stop").put("ended", true).put("muted", true).toString())
       assertFalse(preferences.getBoolean("running", true))
+      ownership.command("stop", binding.toString()); ownership.command("finish", binding.toString())
+      val nextRequest = JSONObject(request.toString()).put("sessionId", "next-run").put("purpose", "running").put("databaseKey", "runjourney.sqlite")
+      val next = JSONObject(ownership.command("claim", nextRequest.toString())).getJSONObject("binding")
+      ownership.command("activate", next.toString()); ownership.command("stop", next.toString()); ownership.command("finish", next.toString())
+      receive.invoke(service, JSONObject().put("runId", "preview-cues-cycling-idle").put("previewLeaseMs", 30000)
+        .put("notices", org.json.JSONArray()).toString())
+      val currentRun = RunAnnouncerService::class.java.getDeclaredField("batchRunId").apply { isAccessible = true }
+      assertEquals("preview-cues-cycling-idle", currentRun.get(service))
+      receive.invoke(service, JSONObject().put("runId", "cycling:scoped-control").put("ended", true)
+        .put("measurementGeneration", binding.getLong("generation")).put("notices", org.json.JSONArray()).toString())
+      assertEquals("preview-cues-cycling-idle", currentRun.get(service))
     } finally { controller.destroy() }
   }
 }

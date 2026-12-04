@@ -6,12 +6,21 @@ import org.json.JSONObject
  * cancel or replace the current purpose's audio context. Legacy binaries had no owner file.
  */
 internal object MeasurementVoiceBinding {
+  private fun generationNumber(value: Any?): Long? {
+    if (value !is Number || !value.toDouble().isFinite() || value.toDouble() < 1 || value.toDouble() > 9007199254740991.0 || value.toDouble() != value.toLong().toDouble()) return null
+    return value.toLong()
+  }
+  fun acceptsPacketGeneration(owner: JSONObject, runId: String, generation: Any?, ended: Boolean): Boolean {
+    val number = generationNumber(generation) ?: return false
+    return if (owner.isNull("binding")) ended && runId.isNotBlank() && owner.optLong("generation", -1) == number
+      else acceptsGeneration(owner, runId, number) && accepts(owner, runId, ended)
+  }
   fun acceptsFence(owner: JSONObject, runId: String, generation: Long): Boolean =
     generation == 0L && owner.isNull("binding") && runId.startsWith("preview-cues-") || acceptsGeneration(owner, runId, generation)
   fun acceptsGeneration(owner: JSONObject, runId: String, generation: Any?): Boolean {
-    if (generation !is Number || !generation.toDouble().isFinite() || generation.toDouble() < 1 ||
-      generation.toDouble() > 9007199254740991.0 || generation.toDouble() != generation.toLong().toDouble() || owner.isNull("binding")) return false
-    return owner.getJSONObject("binding").optLong("generation", -1) == generation.toLong() && accepts(owner, runId, true)
+    val number = generationNumber(generation) ?: return false
+    if (owner.isNull("binding")) return false
+    return owner.getJSONObject("binding").optLong("generation", -1) == number && accepts(owner, runId, true)
   }
   fun acceptsControl(owner: JSONObject, packet: JSONObject): Boolean {
     val command = packet.optString("activityControl")

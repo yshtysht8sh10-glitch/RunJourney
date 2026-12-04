@@ -295,8 +295,8 @@ class RunAnnouncerService : Service(), TextToSpeech.OnInitListener {
       }
     }
     if (batch.has("measurementGeneration")) {
-      val allowed = try { ownerFile.exists() && MeasurementVoiceBinding.acceptsGeneration(
-        JSONObject(MeasurementOwnership(this).command("read")), runId, batch.opt("measurementGeneration")) }
+      val allowed = try { ownerFile.exists() && MeasurementVoiceBinding.acceptsPacketGeneration(
+        JSONObject(MeasurementOwnership(this).command("read")), runId, batch.opt("measurementGeneration"), batch.optBoolean("ended")) }
         catch (_: Exception) { false }
       if (!allowed) return
     }
