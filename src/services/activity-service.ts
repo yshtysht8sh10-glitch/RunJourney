@@ -106,7 +106,9 @@ const RunService = {
       updatedAt: now,
     };
     const owner = guarded ? await MeasurementSessions.ensure(purpose, active.id, Date.parse(now)) : null;
-    await serviceRepositoryPort.saveActiveRun(active);
+    // The initial read precedes settings I/O. Another writer may have committed
+    // a draft meanwhile, even with the same session ID. Creation must be atomic.
+    await serviceRepositoryPort.createActiveRun(active);
     if (owner) await MeasurementSessions.activate(owner);
     lastFinished = null;
     if (finishGoal.kind === 'time') serviceFinishClockPort.start(() => RunService.checkGoal());
