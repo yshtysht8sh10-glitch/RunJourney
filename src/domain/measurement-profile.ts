@@ -9,28 +9,32 @@ export type MeasurementProfile = Readonly<{
   distance: DistancePolicy;
   requestIntervalMs: number;
   persistenceIntervalMs: number;
+  voice: Readonly<{ defaultSpeed: boolean; speedBasis: 'lap' | 'total' }>;
   gps: Readonly<{ distanceIntervalMeters: number; testRequestIntervalMs: number; testDistanceIntervalMeters: number;
     refreshExisting: 'always' | 'test'; availabilityOrder: 'background-first' | 'services-first'; notificationTitle: string }>;
   features: Readonly<{ history: boolean; pace: boolean; autoStop: boolean; sportVoice: boolean; cloudSync: boolean }>;
 }>;
 
 const profile = (value: MeasurementProfile): MeasurementProfile => Object.freeze({ ...value,
-  distance: Object.freeze({ ...value.distance }), gps: Object.freeze({ ...value.gps }), features: Object.freeze({ ...value.features }) });
+  distance: Object.freeze({ ...value.distance }), gps: Object.freeze({ ...value.gps }), voice: Object.freeze({ ...value.voice }), features: Object.freeze({ ...value.features }) });
 
 export const RUNNING_PROFILE = profile({ purpose: 'running', version: 1, databaseName: 'runjourney.sqlite',
   // No new gap filter: preserve the existing Running distance model exactly.
   distance: { maxSpeedMetersPerSecond: 12.5 }, requestIntervalMs: 5000, persistenceIntervalMs: 5000,
+  voice: { defaultSpeed: false, speedBasis: 'lap' },
   gps: { distanceIntervalMeters: 5, testRequestIntervalMs: 1000, testDistanceIntervalMeters: 0,
     refreshExisting: 'test', availabilityOrder: 'services-first', notificationTitle: 'RunJourneyでランニングを記録中' },
   features: { history: true, pace: true, autoStop: true, sportVoice: true, cloudSync: true } });
 export const CYCLING_PROFILE = profile({ purpose: 'cycling', version: 1, databaseName: 'runjourney-cycling.sqlite',
   // Engineering limits from Phase 0, not a claim of real-world accuracy.
   distance: { maxSpeedMetersPerSecond: 30, maxGapMs: 15000 }, requestIntervalMs: 1000, persistenceIntervalMs: 5000,
+  voice: { defaultSpeed: true, speedBasis: 'total' },
   gps: { distanceIntervalMeters: 0, testRequestIntervalMs: 1000, testDistanceIntervalMeters: 0,
     refreshExisting: 'always', availabilityOrder: 'background-first', notificationTitle: 'RunJourneyでサイクリングを記録中' },
   features: { history: true, pace: false, autoStop: true, sportVoice: true, cloudSync: false } });
 export const GENERIC_PROFILE = profile({ purpose: 'generic', version: 1, databaseName: null,
   distance: { maxSpeedMetersPerSecond: 30, maxGapMs: 15000 }, requestIntervalMs: 1000, persistenceIntervalMs: 5000,
+  voice: { defaultSpeed: false, speedBasis: 'lap' },
   gps: { distanceIntervalMeters: 0, testRequestIntervalMs: 1000, testDistanceIntervalMeters: 0,
     refreshExisting: 'always', availabilityOrder: 'services-first', notificationTitle: 'RunJourneyで計測中' },
   features: { history: false, pace: false, autoStop: false, sportVoice: false, cloudSync: false } });

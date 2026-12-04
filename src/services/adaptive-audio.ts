@@ -7,11 +7,13 @@ function native() {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   return require('../../modules/run-announcer').default as typeof import('../../modules/run-announcer').default;
 }
+export function createAdaptiveAudio(store: Pick<typeof SettingsStorage,'getItem'|'setItem'>, voiceId:(id:string)=>string=id=>id, scoped=false) {
+let ownsNoise=false;
 let appObserver: { remove(): void } | undefined;
 let observedRunId = '';
 let observedConfigured = false;
-export const AdaptiveAudio = {
-  async enabled() { return (await SettingsStorage.getItem(KEY)) === 'on'; },
+const AdaptiveAudio = {
+  async enabled() { return (await store.getItem(KEY)) === 'on'; },
   async setEnabled(value: boolean) {
     if (value) {
       if (Platform.OS !== 'android' || !native()?.noiseControl) return false;
@@ -21,9 +23,10 @@ export const AdaptiveAudio = {
       });
       if (result !== PermissionsAndroid.RESULTS.GRANTED) return false;
     }
-    await SettingsStorage.setItem(KEY, value ? 'on' : 'off');
+    await store.setItem(KEY, value ? 'on' : 'off');
     if (value) native()?.noiseControl?.('enable', '');
-    if (!value) native()?.noiseControl?.('stop', '');
+    if (!value&&(!scoped||ownsNoise)) native()?.noiseControl?.('stop', '');
+    if(!value)ownsNoise=false;
     return true;
   },
   async start(runId: string, workoutVoice = false) {
@@ -32,19 +35,24 @@ export const AdaptiveAudio = {
       observedRunId = runId; observedConfigured = configured;
       diagnosticLog('NOISE_CONFIGURATION', runId + ':noise-config:' + Date.now(), 'RUN_START_OR_RESTORE', { runId, configured, appState: AppState.currentState, native: this.diagnostics() });
       if (AppState.currentState !== 'active' || !configured) return;
-      if (!workoutVoice && await SettingsStorage.getItem('@runjourney/voice-announcement/v1') !== 'on') return;
+      if (!workoutVoice && await store.getItem('@runjourney/voice-announcement/v1') !== 'on') return;
       observedRunId = runId;
       if (!appObserver) appObserver = AppState.addEventListener('change', state => diagnosticLog('NOISE_APP_STATE', observedRunId + ':app:' + Date.now(), state, { runId: observedRunId, configured: true, native: this.diagnostics() }));
-      const result = native()?.noiseControl?.('start', runId);
+      const result = native()?.noiseControl?.('start', voiceId(runId));
+      ownsNoise=result==='STARTING'||result==='RUNNING';
       diagnosticLog('NOISE_START', runId + ':noise:' + Date.now(), result ?? 'UNSUPPORTED', { runId, configured, native: this.diagnostics() });
       return result;
     } catch { /* Normal speech / GPS remain available. */ }
   },
-  finish(runId = '') { appObserver?.remove(); appObserver = undefined; diagnosticLog('NOISE_RUN_SUMMARY', runId + ':noise-end', 'RUN_END', { runId, configured: observedRunId === runId ? observedConfigured : null, native: this.diagnostics() }); try { native()?.noiseControl?.('finish', ''); } catch { /* bounded microphone lease */ } },
-  stop() { appObserver?.remove(); appObserver = undefined; try { native()?.noiseControl?.('pause', ''); } catch { /* optional feature */ } },
+  finish(runId = '') { appObserver?.remove(); appObserver = undefined; diagnosticLog('NOISE_RUN_SUMMARY', runId + ':noise-end', 'RUN_END', { runId, configured: observedRunId === runId ? observedConfigured : null, native: this.diagnostics() }); try { if(!scoped||ownsNoise)native()?.noiseControl?.('finish', voiceId(runId)); } catch { /* bounded microphone lease */ } ownsNoise=false; },
+  stop() { appObserver?.remove(); appObserver = undefined; try { if(!scoped||ownsNoise)native()?.noiseControl?.('pause', ''); } catch { /* optional feature */ } ownsNoise=false; },
   async preview() {
     if (!await this.enabled()) return 'OFF';
-    return native()?.noiseControl?.('preview', 'preview') ?? 'UNSUPPORTED';
+    const result=native()?.noiseControl?.('preview', 'preview') ?? 'UNSUPPORTED';ownsNoise=result==='STARTING'||result==='RUNNING';return result;
   },
   diagnostics() { try { return native()?.noiseDiagnostics?.() ?? null; } catch { return null; } },
 };
+
+return AdaptiveAudio;
+}
+export const AdaptiveAudio=createAdaptiveAudio(SettingsStorage);

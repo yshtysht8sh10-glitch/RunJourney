@@ -1,5 +1,5 @@
 import SettingsStorage, { type SettingsStore } from '@/repositories/storage';
-const KEY = '@runjourney/run-features/v1';
+import { RUN_FEATURES_KEY as KEY } from './activity-settings-keys';
 export type RunFeatures = { autoStop: boolean; break: boolean };
 export const DEFAULT_RUN_FEATURES: RunFeatures = { autoStop: false, break: false };
 export function createRunSettings(store: SettingsStore, key = KEY) { return {

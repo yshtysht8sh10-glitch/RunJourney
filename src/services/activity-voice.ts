@@ -20,7 +20,7 @@ import { lapDifferenceMessage, activeBoundaryWallTime, kilometerLaps, recoveryGu
 import { RunRepository } from '@/repositories/run-repository';
 import { validPaceState, validPaceLapState } from '@/domain/pace-workout';
 
-const SETTING_KEY = '@runjourney/voice-announcement/v1';
+import { VOICE_SETTING_KEY as SETTING_KEY } from '@/repositories/activity-settings-keys';
 // Keep the trigger separate from the UI so distance and other intervals can be added later.
 const FIVE_MINUTES_MS = DEFAULT_LAP_MS;
 const ITEMS_KEY = '@runjourney/voice-items/v1';
@@ -39,6 +39,7 @@ export type ActivityVoiceDependencies = {
   distancePolicy?: import('../domain/measurement-profile').DistancePolicy;
   announcer?: typeof nativeAnnouncer;
   defaultItems?: VoiceItems;
+  speedBasis?: 'lap'|'total';
   repository: Pick<typeof RunRepository, 'getRecentObservations' | 'getActiveRun'>;
   storage: Pick<typeof SettingsStorage, 'getItem' | 'setItem'>;
   clockSettings: typeof ClockSettingsRepository;
@@ -135,7 +136,7 @@ const VoiceAnnouncement = {
   async test(): Promise<void> {
     const items = await this.items();
     const lap = analyzePace(15 * 60_000, 20 * 60_000, 826.73);
-    voiceNativePort()?.test(formatAnnouncement(20 * 60_000, 3200, lap, items));
+    voiceNativePort()?.test(formatAnnouncement(20 * 60_000, 3200, lap, items, dependencies.speedBasis));
   },
   async enabled(): Promise<boolean> {
     return (await voiceStoragePort.getItem(SETTING_KEY)) === 'on';
@@ -194,7 +195,7 @@ const VoiceAnnouncement = {
       });
       const analysis = completedLapAnalysis(run, active, undefined, voiceDistancePolicy);
       if (!analysis) return;
-      const message = formatAnnouncement(analysis.endMs, analysis.total.distanceMeters, analysis.lap, await this.items());
+      const message = formatAnnouncement(analysis.endMs, analysis.total.distanceMeters, analysis.lap, await this.items(), dependencies.speedBasis);
       voiceNativePort()?.updateAnnouncement(analysis.index, message);
     } catch (error) { console.warn('Voice announcement update failed', error); }
   },
@@ -367,7 +368,7 @@ async function updateGuidance(run: ActiveRun, stateOnly: boolean) {
     const verifiedMs = clock.confirmedActiveMs < 0 ? clock.activeMs : clock.confirmedActiveMs;
     const due = Math.floor(verifiedMs / FIVE_MINUTES_MS);
     const analysis = due >= 1 && !sentNotices.has(`${run.id}:five:${due}`) ? completedLapAnalysis(run, verifiedMs, undefined, voiceDistancePolicy) : null;
-    if (analysis) add(`five:${analysis.index}`, 'FIVE_MINUTES', formatAnnouncement(analysis.endMs, analysis.total.distanceMeters, analysis.lap, await VoiceAnnouncement.items()),
+    if (analysis) add(`five:${analysis.index}`, 'FIVE_MINUTES', formatAnnouncement(analysis.endMs, analysis.total.distanceMeters, analysis.lap, await VoiceAnnouncement.items(), dependencies.speedBasis),
       activeBoundaryWallTime(run, analysis.endMs, now), 20000, 40,
       { spokenWindow: 'completed 5-minute active-time lap', spokenPaceSecPerKm: analysis.lap.secondsPerKm, spokenMarathonSec: analysis.lap.projectedTimeSeconds(42195), spokenLapDurationMs: analysis.lap.durationMs, timeLapMs: analysis.endMs, timeLapDistanceMeters: analysis.lap.distanceMeters, timeLap: analysis.lap, totalAtBoundary: analysis.total });
   }

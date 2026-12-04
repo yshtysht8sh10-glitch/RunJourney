@@ -35,7 +35,7 @@ export const CyclingService = {
         await MeasurementSessions.activate(fixed);
       } else await MeasurementSessions.activate(await MeasurementSessions.ensure('cycling', active.id, Date.parse(active.startedAt)));
       await startGps(); lastSaved = null;
-      void CyclingVoice.update(active).catch(error => console.warn('Cycling voice unavailable; GPS retained', error));
+      void CyclingVoice.update(active,Date.now(),true).catch(error => console.warn('Cycling voice unavailable; GPS retained', error));
       return active;
     })().finally(() => { starting = null; }); return starting;
   },
@@ -70,7 +70,9 @@ export const CyclingService = {
         // Audio failure cannot roll back committed history or block normal GPS shutdown.
         await CyclingVoice.stop(frozen).catch(error => console.warn('Cycling voice stop failed; history saved', error));
       }
-      await MeasurementSessions.finish(owner); return lastSaved;
+      await MeasurementSessions.finish(owner);
+      if(frozen&&lastSaved)await CyclingVoice.finished(lastSaved).catch(error=>console.warn('Cycling finish voice unavailable; history saved',error));
+      return lastSaved;
     })().finally(() => { stopping = null; }); return stopping;
   },
 };

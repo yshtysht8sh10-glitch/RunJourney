@@ -26,10 +26,12 @@ export function lapDistanceSpeech(meters: number): string | null {
   return `${whole === '0' ? 'れい' : whole}てん${fraction.split('').map(digit => digits[Number(digit)]).join('')}キロメートル`;
 }
 
-export function formatAnnouncement(elapsedMs: number, totalMeters: number, lap: PaceAnalysis | null, items: VoiceItems): string {
+export function formatAnnouncement(elapsedMs: number, totalMeters: number, lap: PaceAnalysis | null, items: VoiceItems, speedBasis: 'lap'|'total' = 'lap'): string {
   const parts: string[] = [];
   if (items.elapsed && Number.isFinite(elapsedMs) && elapsedMs >= 0) parts.push(`${Math.floor(elapsedMs / 60_000)}分です`);
   if (items.totalDistance && Number.isFinite(totalMeters) && totalMeters >= 0) parts.push(`総走行距離${lapDistanceSpeech(totalMeters)}`);
+  const speed=speedBasis==='total'?(elapsedMs>0&&totalMeters>=30?totalMeters/elapsedMs*3600:null):lap?.kmPerHour;
+  const speedText=items.speed&&speed&&Number.isFinite(speed)?`${speedBasis==='total'?'平均':''}時速${speed.toFixed(1)}キロメートル`:null;
   if (lap && Number.isFinite(lap.distanceMeters) && lap.distanceMeters >= 30 && Number.isFinite(lap.durationMs) && lap.durationMs > 0) {
     const distanceSpeech = lapDistanceSpeech(lap.distanceMeters);
     if (items.lapDistance && distanceSpeech) parts.push(`直近${Math.round(lap.durationMs / 60_000)}分間で${distanceSpeech}`);
@@ -37,12 +39,12 @@ export function formatAnnouncement(elapsedMs: number, totalMeters: number, lap: 
       const seconds = Math.round(lap.secondsPerKm);
       parts.push(`1キロ${Math.floor(seconds / 60)}分${seconds % 60}秒ペース`);
     }
-    if (items.speed && lap.kmPerHour && Number.isFinite(lap.kmPerHour)) parts.push(`時速${lap.kmPerHour.toFixed(1)}キロメートル`);
+    if (speedText) parts.push(speedText);
     const projected = lap.projectedTimeSeconds(MARATHON_METERS);
     if (items.marathon && projected && Number.isFinite(projected)) {
       const minutes = Math.round(projected / 60);
       parts.push(`フルマラソン${Math.floor(minutes / 60)}時間${minutes % 60}分ペースです`);
     }
-  }
+  } else if(speedBasis==='total'&&speedText)parts.push(speedText);
   return parts.join('。') + (parts.length ? '。' : '');
 }

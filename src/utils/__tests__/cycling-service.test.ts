@@ -20,7 +20,7 @@ jest.mock('@/repositories/cycling-repository', () => ({ CyclingRepository: {
   prepareFinish: (at: string) => mockRecorder.prepareFinish(at), finish: () => mockRecorder.finish(),
 } }));
 jest.mock('@/repositories/top-settings', () => ({ TopSettingsRepository: { get: async () => ({ assistantEnabled: true }) } }));
-jest.mock('@/services/cycling-voice', () => ({ CyclingVoice: { update: jest.fn(async () => undefined), stop: jest.fn(async () => { mockOrder.push('VOICE_END'); }) } }));
+jest.mock('@/services/cycling-voice', () => ({ CyclingVoice: { update: jest.fn(async () => undefined), stop: jest.fn(async () => { mockOrder.push('VOICE_END'); }),finished:jest.fn(async()=>undefined) } }));
 jest.mock('@/services/measurement-sessions', () => ({ measurementOwnershipAvailable: () => true, MeasurementSessions: {
   forStart: async () => { if (mockOwner && mockOwner.purpose !== 'cycling') throw Error('other purpose'); return mockOwner; },
   ensure: async (purpose: string, sessionId: string, startedAt: number) => mockOwner ??= { purpose, sessionId, startedAt, generation: 1, status: 'STARTING' },
