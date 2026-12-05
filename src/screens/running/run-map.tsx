@@ -1,4 +1,9 @@
 import { ActivityRouteMap } from '@/components/activity-route-map';
-import { RouteMapSettings } from '@/repositories/route-map-settings';
-import { RunRepository } from '@/repositories/run-repository';
-export default function RunMap() { return <ActivityRouteMap loadEnabled={RouteMapSettings.get} source={RunRepository.pagedSource} />; }
+import {activityRoute,useActivityRuntime} from '@/components/activity-runtime';
+import {router} from 'expo-router';
+import {useCallback} from 'react';
+export default function RunMap() {
+ const {mapSettings,repository,kind}=useActivityRuntime();
+ const back=useCallback((id:string)=>router.replace(activityRoute(kind,'run-detail',{id})),[kind]);
+ return <ActivityRouteMap loadEnabled={mapSettings.get} source={repository.pagedSource} onBack={kind==='running'?undefined:back} />;
+}

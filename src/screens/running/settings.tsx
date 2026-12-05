@@ -3,9 +3,8 @@ import { router, useFocusEffect } from 'expo-router';
 import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { RunSettings, DEFAULT_RUN_FEATURES, RunFeatures } from '@/repositories/run-settings';
-import { RunService } from '@/services/run-service';
-import { VoiceAnnouncement } from '@/services/voice-announcement';
+import { DEFAULT_RUN_FEATURES, RunFeatures } from '@/repositories/run-settings';
+import {activityRoute,useActivityRuntime} from '@/components/activity-runtime';
 import { DEFAULT_VOICE_ITEMS, VoiceItems } from '@/utils/voice-format';
 import { isStandaloneTest } from '@/utils/build';
 import PaceWorkoutSettings from '@/components/pace-workout-settings';
@@ -19,6 +18,7 @@ import { HistoryDisplaySettingsPanel } from '@/components/history-display-settin
 import { RouteMapSettingsPanel } from '@/components/route-map-settings';
 
 export default function SettingsScreen() {
+  const runtime=useActivityRuntime(),{runSettings:RunSettings,service:RunService,voicePreferences:VoiceAnnouncement}=runtime;
   const [features, setFeatures] = useState(DEFAULT_RUN_FEATURES);
   const [enabled, setEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -28,7 +28,7 @@ export default function SettingsScreen() {
     RunSettings.get().then(setFeatures).catch(() => undefined);
     VoiceAnnouncement.enabled().then(setEnabled).catch(() => undefined);
     VoiceAnnouncement.items().then(setItems).catch(() => undefined);
-  }, []));
+  }, [RunSettings,VoiceAnnouncement]));
 
   const change = async (value: boolean) => {
     setBusy(true);
@@ -62,21 +62,20 @@ export default function SettingsScreen() {
   };
 
   return <View style={styles.background}><SafeAreaView style={styles.container}><ScrollView>
-    <Pressable onPress={() => requestPaceLeave(() => router.push('./cloud-sync'))} accessibilityRole="button"><Text style={{ color: '#A4D8B5', paddingVertical: 16 }}>Cloud Sync（本番Firebase・手動同期）</Text></Pressable>
-    <Text style={styles.title}>設定</Text>
-    <PaceWorkoutSettings />
-    <HistoryDisplaySettingsPanel />
+    {runtime.ui.advancedSettings&&<Pressable onPress={() => requestPaceLeave(() => router.push(activityRoute(runtime.kind,'cloud-sync')))} accessibilityRole="button"><Text style={{ color: '#A4D8B5', paddingVertical: 16 }}>Cloud Sync（本番Firebase・手動同期）</Text></Pressable>}
+    <Text style={styles.title}>{runtime.kind==='cycling'?'サイクリング設定':'設定'}</Text>
+    {runtime.ui.advancedSettings&&<><PaceWorkoutSettings /><HistoryDisplaySettingsPanel /></>}
     <RouteMapSettingsPanel />
-    <Pressable accessibilityRole="button" onPress={() => requestPaceLeave(() => router.push('./data-transfer'))} style={styles.testButton}><Text style={styles.label}>データ / Export・Import</Text></Pressable>
+    {runtime.ui.advancedSettings&&<Pressable accessibilityRole="button" onPress={() => requestPaceLeave(() => router.push(activityRoute(runtime.kind,'data-transfer')))} style={styles.testButton}><Text style={styles.label}>データ / Export・Import</Text></Pressable>}
     <Text style={styles.section}>走行中の機能（次のSTARTから適用）</Text>
     <View style={styles.row}><View style={styles.copy}><Text style={styles.label}>自動停止（Auto Stop）</Text><Text style={styles.detail}>信号待ちなどで停止すると、走行時計を自動的に停止します。走り出すと自動的に再開します。</Text></View><Switch value={features.autoStop} disabled={busy} onValueChange={value => changeFeature('autoStop', value)} /></View>
-    <View style={styles.row}><View style={styles.copy}><Text style={styles.label}>休憩（Break）</Text><Text style={styles.detail}>走行中に休憩ボタンを表示します。自分の意思で休憩を開始・終了できます。</Text></View><Switch value={features.break} disabled={busy} onValueChange={value => changeFeature('break', value)} /></View>
+    {runtime.ui.advancedSettings&&<View style={styles.row}><View style={styles.copy}><Text style={styles.label}>休憩（Break）</Text><Text style={styles.detail}>走行中に休憩ボタンを表示します。自分の意思で休憩を開始・終了できます。</Text></View><Switch value={features.break} disabled={busy} onValueChange={value => changeFeature('break', value)} /></View>}
     <Pressable accessibilityRole="switch" accessibilityState={{ checked: enabled, disabled: busy }} onPress={() => change(!enabled)} style={styles.row}>
       <View style={styles.copy}><Text style={styles.label}>音声通知</Text>
-        <Text style={styles.detail}>記録中、走行時間の5分ごとに時間と距離を読み上げます</Text></View>
+        <Text style={styles.detail}>{runtime.kind==='cycling'?'次のSTARTから、5分ごとに時間・距離・平均速度を読み上げます':'記録中、走行時間の5分ごとに時間と距離を読み上げます'}</Text></View>
       <Switch value={enabled} disabled={busy} onValueChange={change} />
     </Pressable>
-    <CurrentTimeSettings />
+    {runtime.ui.advancedSettings&&<><CurrentTimeSettings />
     <GoalWarningSettings />
     {isStandaloneTest() && <GoalCueSettingsPanel />}
     {isStandaloneTest() && <RecoverySettings />}
@@ -90,7 +89,7 @@ export default function SettingsScreen() {
     <Pressable accessibilityRole="button" onPress={() => VoiceAnnouncement.test().catch((error) => Alert.alert('音声テストに失敗しました', String(error)))} style={styles.testButton}>
       <Text style={styles.label}>音声通知をテスト</Text>
     </Pressable>
-    {isStandaloneTest() && <Pressable accessibilityRole="button" onPress={() => requestPaceLeave(() => router.push('/diagnostics'))} style={styles.testButton}><Text style={styles.label}>Auto Stop Diagnostics（Test）</Text></Pressable>}
+    {isStandaloneTest() && <Pressable accessibilityRole="button" onPress={() => requestPaceLeave(() => router.push(activityRoute(runtime.kind,'diagnostics')))} style={styles.testButton}><Text style={styles.label}>Auto Stop Diagnostics（Test）</Text></Pressable>}</>}
   </ScrollView></SafeAreaView></View>;
 }
 

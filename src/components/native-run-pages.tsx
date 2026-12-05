@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text } from "react-native";
 import { router } from "expo-router";
-import { RunRepository } from "../repositories/run-repository";
+import {activityRoute,useActivityRuntime} from '@/components/activity-runtime';
 import { RunPage, RunSummary, StreamKind, STREAMS } from "../domain/pages";
 import { exportPagedRun } from "../services/paged-export";
 import { pagedLapAnalysis } from "../domain/paged-analysis";
@@ -9,6 +9,7 @@ import { RunDetailSummary } from './run-detail-summary';
 import { RouteMapEntry } from './route-map-entry';
 import PaceWorkoutReport from './pace-workout-report';
 export default function NativeRunPages({ summary }: { summary: RunSummary }) {
+  const {repository:RunRepository,profile,kind}=useActivityRuntime();
   const [page, setPage] = useState<RunPage | null>(null),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState(""), [analysis, setAnalysis] = useState('');
@@ -36,14 +37,14 @@ export default function NativeRunPages({ summary }: { summary: RunSummary }) {
   );
   return (
     <ScrollView contentContainerStyle={styles.screen}>
-      <Pressable accessibilityRole="button" style={styles.back} onPress={() => router.replace('/history')}><Text style={styles.text}>‹ 履歴に戻る</Text></Pressable>
+      <Pressable accessibilityRole="button" style={styles.back} onPress={() => router.replace(activityRoute(kind,'history'))}><Text style={styles.text}>‹ 履歴に戻る</Text></Pressable>
       <Text style={styles.title}>長時間走行のページ詳細</Text>
       <RunDetailSummary summary={summary} />
       <RouteMapEntry id={summary.id} />
       <Text style={styles.title}>走行分析</Text>
       <PaceWorkoutReport key={summary.id} runId={summary.id} lazy />
       {button('実走5分ラップを段階解析', () => void work(async () => {
-        const result = await pagedLapAnalysis(source);
+        const result = await pagedLapAnalysis(source,undefined,profile.distance);
         setAnalysis(result.laps.map((l,i) => `${i+1}: ${(l.distanceMeters/1000).toFixed(2)} km / ${(l.durationMs/60000).toFixed(1)}分`).join('\n'));
       }))}
       {!!analysis && <Text style={styles.text}>{analysis}</Text>}

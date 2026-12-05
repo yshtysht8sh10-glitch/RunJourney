@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { RunRepository } from '@/repositories/run-repository';
+import {activityRoute,useActivityRuntime} from '@/components/activity-runtime';
 import { RunRecord } from '@/types/run';
 import { effectiveRun } from '@/utils/run-model';
 import { isStandaloneTest } from '@/utils/build';
@@ -14,14 +14,30 @@ import { RunDetailSummary } from '@/components/run-detail-summary';
 import { RouteMapEntry } from '@/components/route-map-entry';
 
 export default function RunDetail() {
+  const runtime=useActivityRuntime(),{repository:RunRepository}=runtime;
   const { id } = useLocalSearchParams<{ id: string }>();
   const [summary,setSummary]=useState<RunSummary|null>(null),[error,setError]=useState('');
-  useFocusEffect(useCallback(()=>{let mounted=true;RunRepository.pagedSource(id).summary().then(value=>{if(value.error)throw new Error(value.error);if(mounted){setSummary(value);setError('');}}).catch(e=>{if(mounted)setError(`履歴メタデータを読み込めませんでした: ${String(e)}`);});return()=>{mounted=false;};},[id]));
-  if(error)return <SafeAreaView style={styles.screen}><Text style={styles.text}>{error} 原本は保持されています。</Text><Pressable onPress={()=>router.replace('/history')}><Text style={styles.text}>履歴へ戻る</Text></Pressable></SafeAreaView>;
+  useFocusEffect(useCallback(()=>{
+    let mounted=true;
+    if(runtime.kind==='cycling'&&(typeof id!=='string'||!id.trim()||id.length>256)){
+      setError('記録IDを確認できません');return()=>{mounted=false;};
+    }
+    RunRepository.pagedSource(id).summary().then(value=>{
+      if(value.error||runtime.kind==='cycling'&&value.trashedAt!=null)throw new Error(value.error||'ごみ箱の記録です');
+      if(mounted){setSummary(value);setError('');}
+    }).catch(e=>{if(mounted)setError(`履歴メタデータを読み込めませんでした: ${String(e)}`);});
+    return()=>{mounted=false;};
+  },[id,RunRepository,runtime.kind]));
+  if(error)return <SafeAreaView style={styles.screen}><Text style={styles.text}>{error} 原本は保持されています。</Text><Pressable onPress={()=>router.replace(activityRoute(runtime.kind,'history'))}><Text style={styles.text}>履歴へ戻る</Text></Pressable></SafeAreaView>;
   if(!summary||summary.id!==id)return <SafeAreaView style={styles.screen}><Text style={styles.text}>メタデータを確認中…</Text></SafeAreaView>;
+  if(!runtime.richHistory)return <SafeAreaView style={styles.screen}><ScrollView contentContainerStyle={styles.content}>
+    <Text style={styles.title}>サイクリング詳細</Text><RunDetailSummary summary={summary}/><Text style={styles.text}>保存GPS {summary.pointCount}点</Text><RouteMapEntry id={summary.id}/>
+    <Pressable accessibilityRole="button" onPress={()=>router.replace(activityRoute(runtime.kind,'history'))}><Text style={styles.text}>サイクリング履歴へ</Text></Pressable>
+  </ScrollView></SafeAreaView>;
   return summary.pointCount>2048 ? <NativeRunPages summary={summary}/> : <LegacyRunDetail/>;
 }
 function LegacyRunDetail() {
+  const {repository:RunRepository,profile,kind}=useActivityRuntime();
   const { id } = useLocalSearchParams<{ id: string }>();
   const [run, setRun] = useState<RunRecord | null>(null);
   const [busy, setBusy] = useState(false);
@@ -30,8 +46,8 @@ function LegacyRunDetail() {
     let mounted = true;
     RunRepository.getRun(id).then(savedRun => { if (mounted) { const found = savedRun?.trashedAt == null ? savedRun : null; setRun(found); setError(found ? '' : '記録が見つかりません'); } }).catch(() => mounted && setError('履歴を読み込めませんでした'));
     return () => { mounted = false; };
-  }, [id]));
-  const effective = run ? effectiveRun(run) : null;
+  }, [id,RunRepository]));
+  const effective = run ? effectiveRun(run,undefined,profile.distance) : null;
   const change = async (intervalId: string, included: boolean) => {
     if (!run || busy) return;
     setBusy(true);
@@ -45,7 +61,7 @@ function LegacyRunDetail() {
       { text: 'キャンセル', style: 'cancel' },
       { text: 'ごみ箱へ移動', style: 'destructive', onPress: async () => {
         setBusy(true);
-        try { await RunRepository.moveToTrash(run.id); router.replace('/history'); }
+        try { await RunRepository.moveToTrash(run.id); router.replace(activityRoute(kind,'history')); }
         catch (err) { Alert.alert('ごみ箱へ移動できませんでした', String(err)); }
         finally { setBusy(false); }
       } },
@@ -56,7 +72,7 @@ function LegacyRunDetail() {
   const pace = (seconds: number | null) => seconds ? `${Math.floor(Math.round(seconds) / 60)}:${String(Math.round(seconds) % 60).padStart(2, '0')} /km` : '—';
   const laps = effective?.laps() ?? [];
   return <SafeAreaView style={styles.screen}><ScrollView contentContainerStyle={styles.content}>
-    <Pressable accessibilityRole="button" onPress={() => router.replace('/history')} style={styles.back}><Text style={styles.text}>‹ 履歴に戻る</Text></Pressable>
+    <Pressable accessibilityRole="button" onPress={() => router.replace(activityRoute(kind,'history'))} style={styles.back}><Text style={styles.text}>‹ 履歴に戻る</Text></Pressable>
     <Text style={styles.title}>走行詳細</Text>
     {!run || !effective ? <Text style={styles.text}>{error || '記録を読み込み中…'}</Text> : <>
       <RunDetailSummary summary={{ ...run, distanceMeters: effective.distanceMeters, activeRunningTime: effective.activeRunningTime, wallClockElapsed: effective.wallClockElapsed, pointCount: run.points.length }} />
@@ -74,7 +90,7 @@ function LegacyRunDetail() {
         <Pressable testID={`stop-inclusion-${interval.id}`} accessibilityRole="button" disabled={busy || !!run.recovery} onPress={() => change(interval.id, !interval.included)} style={[styles.button, busy && styles.disabled]}><Text style={styles.text}>{interval.included ? '走行から除外する' : '走行に含める'}</Text></Pressable>
       </View>)}
       <Text style={styles.note}>訂正は時間とGPSから再評価した距離へ反映されます。元のGPS・時刻・推定は保持します。GPSが不足する区間や静止中の揺れは、含めても距離が増えないことがあります。</Text>
-      <Pressable accessibilityRole="button" onPress={() => router.push({ pathname: './run-recovery', params: { id: run.id } })} style={styles.button}><Text style={styles.text}>GPSデータから履歴を復元</Text></Pressable>
+      <Pressable accessibilityRole="button" onPress={() => router.push(activityRoute(kind,'run-recovery',{id:run.id}))} style={styles.button}><Text style={styles.text}>GPSデータから履歴を復元</Text></Pressable>
       {run.recovery && <Text style={styles.note}>GPS再解析を適用済みです。表示中の停止区間は元の推定です。停止区間の手動訂正は、元の記録へ戻してから行ってください。</Text>}
       <Text style={styles.title}>データ情報・Export</Text>
       <Text style={styles.text}>GPSポイント {run.points.length}件</Text>
@@ -86,7 +102,7 @@ function LegacyRunDetail() {
         catch (err) { Alert.alert('Exportできませんでした', String(err)); }
         finally { setBusy(false); }
       }}><Text style={styles.text}>Analysis MarkdownをExport</Text></Pressable>
-      {isStandaloneTest() && <Pressable accessibilityRole="button" onPress={() => router.push({ pathname: '/diagnostics', params: { id: run.id } })} style={styles.button}><Text style={styles.text}>この記録のDiagnostics</Text></Pressable>}
+      {isStandaloneTest() && <Pressable accessibilityRole="button" onPress={() => router.push(activityRoute(kind,'diagnostics',{id:run.id}))} style={styles.button}><Text style={styles.text}>この記録のDiagnostics</Text></Pressable>}
       <Text style={styles.title}>管理操作</Text>
       <Pressable testID="move-to-trash" accessibilityRole="button" disabled={busy} onPress={trash} style={[styles.destructive, busy && styles.disabled]}><Text style={styles.text}>ごみ箱へ移動</Text></Pressable>
     </>}

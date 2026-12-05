@@ -20,10 +20,9 @@ import { lapDifferenceMessage, activeBoundaryWallTime, kilometerLaps, recoveryGu
 import { RunRepository } from '@/repositories/run-repository';
 import { validPaceState, validPaceLapState } from '@/domain/pace-workout';
 
-import { VOICE_SETTING_KEY as SETTING_KEY } from '@/repositories/activity-settings-keys';
+import {createVoiceSettings} from '@/repositories/voice-settings';
 // Keep the trigger separate from the UI so distance and other intervals can be added later.
 const FIVE_MINUTES_MS = DEFAULT_LAP_MS;
-const ITEMS_KEY = '@runjourney/voice-items/v1';
 
 function nativeAnnouncer() {
   if (Platform.OS !== 'android') return null;
@@ -55,6 +54,7 @@ const voiceDistancePolicy = dependencies.distancePolicy;
 const voiceDefaultItems = dependencies.defaultItems ?? DEFAULT_VOICE_ITEMS;
 const { repository: voiceRepositoryPort, storage: voiceStoragePort, clockSettings: voiceClockPort,
   warningSettings: voiceWarningPort, cueSettings: voiceCueSettingsPort, cues: voiceCuesPort, audio: voiceAudioPort } = dependencies;
+const preferences=createVoiceSettings(voiceStoragePort,voiceDefaultItems);
 const warningSeen = new Set<string>();
 const warningDecisions = new Map<string,string>();
 let warningInFlight: Promise<void> | undefined;
@@ -125,13 +125,10 @@ const VoiceAnnouncement = {
   async debugLog(limit = 12): Promise<string> { return await voiceNativePort()?.voiceLog?.(limit) ?? '[]'; },
   diagnostics() { return voiceNativePort()?.diagnostics?.() ?? null; },
   async items(): Promise<VoiceItems> {
-    try {
-      const stored = await voiceStoragePort.getItem(ITEMS_KEY);
-      return stored ? { ...voiceDefaultItems, ...JSON.parse(stored) } : voiceDefaultItems;
-    } catch { return voiceDefaultItems; }
+    return preferences.items();
   },
   async setItems(items: VoiceItems): Promise<void> {
-    await voiceStoragePort.setItem(ITEMS_KEY, JSON.stringify(items));
+    await preferences.setItems(items);
   },
   async test(): Promise<void> {
     const items = await this.items();
@@ -139,10 +136,10 @@ const VoiceAnnouncement = {
     voiceNativePort()?.test(formatAnnouncement(20 * 60_000, 3200, lap, items, dependencies.speedBasis));
   },
   async enabled(): Promise<boolean> {
-    return (await voiceStoragePort.getItem(SETTING_KEY)) === 'on';
+    return preferences.enabled();
   },
   async setEnabled(enabled: boolean, activeRun: ActiveRun | null): Promise<void> {
-    await voiceStoragePort.setItem(SETTING_KEY, enabled ? 'on' : 'off');
+    await preferences.saveEnabled(enabled);
     committedPreference = { revision: (committedPreference?.revision ?? 0) + 1, value: enabled };
     if(!enabled)periodicCancellationEpoch++;
     if(!enabled)cancelPending(activeRun?.id,'PERIODIC_DISABLED','FIVE_MINUTES');

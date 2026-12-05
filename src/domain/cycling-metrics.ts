@@ -1,9 +1,9 @@
 import type { ActiveRun, LocationPoint } from '@/types/run';
 import { distanceBetween, usableDistancePoint } from '@/utils/distance';
 import { stateOf, timeModel } from '@/utils/run-model';
-import { CYCLING_PROFILE } from './measurement-profile';
-export function cyclingMetrics(run: ActiveRun, latest: LocationPoint | null, now: number) {
-  const time = timeModel(run, now), max = CYCLING_PROFILE.distance.maxSpeedMetersPerSecond;
+import { CYCLING_PROFILE,type DistancePolicy } from './measurement-profile';
+export function cyclingMetrics(run: ActiveRun, latest: LocationPoint | null, now: number,policy:DistancePolicy=CYCLING_PROFILE.distance) {
+  const time = timeModel(run, now), max = policy.maxSpeedMetersPerSecond;
   let currentKmh: number | null = null;
   if (latest && usableDistancePoint(latest) && latest.timestamp <= now && now - latest.timestamp <= 15000) {
     if (stateOf(run) !== 'RUNNING') currentKmh = 0;

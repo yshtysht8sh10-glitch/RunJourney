@@ -1,9 +1,11 @@
+import {useActivityRuntime} from '@/components/activity-runtime';
 import { useState } from 'react';
 import { Alert, Pressable, Switch, Text, TextInput, View } from 'react-native';
 import type { ActiveRun } from '@/types/run';
 import type { FinishGoal } from '@/domain/finish-goal';
-import { RunService } from '@/services/run-service';
+
 export function RunGoalEditor({run,onSaved}: {run: ActiveRun; onSaved: (r: ActiveRun) => void}) {
+  const {service:RunService}=useActivityRuntime();
  const [editing,setEditing]=useState(false),[kind,setKind]=useState<'distance'|'time'>('distance'),[value,setValue]=useState(''),[auto,setAuto]=useState(false),[busy,setBusy]=useState(false),[result,setResult]=useState('');
  const open=()=>{ const target=run.paceWorkout?.workout.segments[0]?.target; const g=run.finishGoal?.kind!=='manual' ? run.finishGoal : target?.type==='distance'?{kind:'distance' as const,meters:target.meters}:target?.type==='duration'?{kind:'time' as const,activeMs:target.seconds*1000}:undefined; setKind(g?.kind==='time'?'time':'distance'); setValue(g?.kind==='distance'?String(g.meters/1000):g?.kind==='time'?String(g.activeMs/60000):''); setAuto(!!run.finishGoal && run.finishGoal.kind!=='manual' && run.finishAutoEnabled!==false); setResult('');setEditing(true); };
  const save=()=>{

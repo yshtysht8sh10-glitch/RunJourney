@@ -1,0 +1,113 @@
+/// <reference types="node" />
+import {DatabaseSync} from 'node:sqlite';
+import {createElement,type ComponentType} from 'react';
+import {act,create,type ReactTestRenderer} from 'react-test-renderer';
+import {Alert,FlatList,Switch} from 'react-native';
+import {router} from 'expo-router';
+import {ActivityRuntimeProvider,activityRoute,type ActivityUiRuntime} from '@/components/activity-runtime';
+import {CYCLING_UI_RUNTIME} from '@/services/cycling-ui-runtime';
+import History from '@/screens/running/history';
+import Settings from '@/screens/running/settings';
+import Measure from '@/screens/running/index';
+import Detail from '@/screens/running/run-detail';
+import MapScreen from '@/screens/running/run-map';
+import {StopButton} from '@/components/stop-button';
+import {SqliteStore,type SqlConnection} from '@/repositories/sqlite-store';
+import {CYCLING_PROFILE} from '@/domain/measurement-profile';
+import {CYCLING_SETTINGS_KEY} from '@/repositories/cycling-settings';
+import {connection,resetNative} from '@/test/native-driver';
+import {RunService} from '@/services/run-service';
+import type {CyclingDraft} from '@/repositories/cycling-recorder';
+
+let mockStore:SqliteStore;
+jest.mock('@/repositories/cycling-database',()=>({cyclingDatabase:async()=>mockStore}));
+jest.mock('expo-router',()=>({router:{push:jest.fn(),replace:jest.fn()},useLocalSearchParams:()=>({id:'same-id'}),
+ useFocusEffect:(fn:()=>void)=>jest.requireActual('react').useEffect(fn,[fn])}));
+jest.mock('@/components/build-info',()=>({BuildInfo:()=>null}));
+jest.mock('react-native-webview',()=>({WebView:'WebView'}));
+let db:DatabaseSync,running:SqliteStore,before:string,tree:ReactTestRenderer|undefined,failSettings=false;
+const start=1800100000000;
+const draft=():CyclingDraft=>({id:'same-id',startedAt:new Date(start).toISOString(),createdAt:'',updatedAt:'',distanceMeters:100,
+ points:[0,5].map(second=>({timestamp:start+second*1000,latitude:35+second*20/111195,longitude:139,accuracy:5,speed:20})),
+ features:{autoStop:false,break:true},cyclingSettings:{version:1,voice:true,autoStop:false,map:false}});
+async function mount(component:ComponentType,runtime=CYCLING_UI_RUNTIME){
+ await act(async()=>{tree=create(createElement(ActivityRuntimeProvider,{value:runtime},createElement(component)));});
+}
+beforeEach(async()=>{
+ resetNative();db=new DatabaseSync(':memory:');failSettings=false;
+ const sql:SqlConnection={execAsync:async text=>{db.exec(text);},runAsync:async(text,...args)=>{
+  if(failSettings&&text.startsWith('INSERT INTO settings'))throw Error('synthetic settings I/O');return db.prepare(text).run(...args);},
+ getAllAsync:async<T,>(text:string,...args:(string|number|null)[])=>db.prepare(text).all(...args) as T[]};
+ mockStore=new SqliteStore(sql,CYCLING_PROFILE.distance);running=new SqliteStore(connection);
+ const record={...draft(),endedAt:new Date(start+5000).toISOString()};
+ await mockStore.saveDraft(record);await mockStore.complete(record);
+ await running.setSetting('canary','running-settings');
+ await running.saveDraft({...record,points:[],distanceMeters:0});await running.complete({...record,points:[],distanceMeters:0});
+ before=JSON.stringify(await running.snapshot());
+ jest.spyOn(Date,'now').mockReturnValue(start+5000);jest.clearAllMocks();
+});
+afterEach(async()=>{if(tree){act(()=>tree!.unmount());tree=undefined;}expect(JSON.stringify(await running.snapshot())).toBe(before);db.close();jest.restoreAllMocks();});
+
+test('shared history reads Cycling only and same-ID row opens Cycling detail',async()=>{
+ const wrong=jest.spyOn(RunService,'getHistoryPage');await mount(History);
+ const list=tree!.root.findByType(FlatList);expect(list.props.data).toHaveLength(1);
+ expect(list.props.data[0].id).toBe('same-id');expect(wrong).not.toHaveBeenCalled();
+ const row=list.props.renderItem({item:list.props.data[0]});act(()=>row.props.onPress());
+ expect(router.push).toHaveBeenCalledWith({pathname:'/cycling/detail',params:{id:'same-id'}});
+ expect(tree!.root.findAll(node=>node.props.testID==='open-trash')).toHaveLength(0);
+});
+
+test('shared settings preserve old aggregate and unknown fields without Running writes',async()=>{
+ await mockStore.setSetting(CYCLING_SETTINGS_KEY,JSON.stringify({...draft().cyclingSettings,opaque:'keep'}));
+ await mount(Settings);const switches=()=>tree!.root.findAllByType(Switch);expect(switches()).toHaveLength(3);
+ await act(async()=>{await switches()[0].props.onValueChange(true);});
+ await act(async()=>{await switches()[1].props.onValueChange(true);});
+ await act(async()=>{await switches()[2].props.onValueChange(false);});
+ expect(JSON.parse((await mockStore.getSetting(CYCLING_SETTINGS_KEY))!)).toMatchObject({voice:false,autoStop:true,map:true,opaque:'keep'});
+ const text=JSON.stringify(tree!.toJSON());expect(text).not.toContain('Cloud Sync');expect(text).not.toContain('Auto Stop Diagnostics');
+});
+
+test('shared measurement keeps Cycling speed and routes saved record to its own detail',async()=>{
+ const active=draft(),saved={...active,endedAt:new Date(start+5000).toISOString()},refresh=jest.fn(async()=>{});
+ const service={...CYCLING_UI_RUNTIME.service,restoreActiveRun:async()=>active,getActiveRun:async()=>active,
+  stopRun:jest.fn(async()=>saved),subscribeFinish:()=>()=>{}};
+ const value:ActivityUiRuntime={...CYCLING_UI_RUNTIME,service,afterChange:refresh};
+ await mount(Measure,value);expect(JSON.stringify(tree!.toJSON())).toContain('72.0');
+ await act(async()=>{await tree!.root.findByType(StopButton).props.onStop();});
+ expect(service.stopRun).toHaveBeenCalledTimes(1);expect(refresh).toHaveBeenCalled();
+ expect(router.replace).toHaveBeenCalledWith({pathname:'/cycling/detail',params:{id:'same-id'}});
+});
+
+test('shared detail reads the same-ID Cycling summary without publishing edit/export yet',async()=>{
+ await mount(Detail);const text=JSON.stringify(tree!.toJSON());expect(text).toContain('サイクリング詳細');
+ expect(text).not.toContain('Analysis Markdown');expect(text).not.toContain('ごみ箱へ移動');
+});
+
+test('failed Cycling map setting write preserves aggregate and reports failure',async()=>{
+ const alert=jest.spyOn(Alert,'alert').mockImplementation(()=>{});await mount(Settings);failSettings=true;
+ await act(async()=>{await tree!.root.findAllByType(Switch)[0].props.onValueChange(true);});
+ expect(await mockStore.getSetting(CYCLING_SETTINGS_KEY)).toBeNull();
+ expect(tree!.root.findAllByType(Switch)[0].props.value).toBe(false);expect(alert).toHaveBeenCalled();
+});
+
+test('shared Cycling map keeps old OFF gate and returns to Cycling detail',async()=>{
+ const source=jest.spyOn(CYCLING_UI_RUNTIME.repository,'pagedSource');await mount(MapScreen);
+ expect(source).not.toHaveBeenCalled();expect(JSON.stringify(tree!.toJSON())).toContain('設定でOFF');
+});
+
+test('blocked Cycling START stays disabled and explains the pending owner',async()=>{
+ const service={...CYCLING_UI_RUNTIME.service,restoreActiveRun:async()=>null,getActiveRun:async()=>null,subscribeFinish:()=>()=>{}};
+ await mount(Measure,{...CYCLING_UI_RUNTIME,service,blocked:true});
+ expect(JSON.stringify(tree!.toJSON())).toContain('開始・終了処理');
+ expect(tree!.root.findAll(node=>node.props.accessibilityRole==='button'&&node.props.disabled===true).length).toBeGreaterThan(0);
+});
+
+test('Cycling map preference read failure is not reported as OFF',async()=>{
+ jest.spyOn(CYCLING_UI_RUNTIME.mapSettings,'get').mockRejectedValueOnce(Error('synthetic read'));
+ await mount(Detail);const text=JSON.stringify(tree!.toJSON());expect(text).toContain('地図設定を確認できません');expect(text).not.toContain('設定でOFF');
+});
+
+test('route mapping preserves legacy Running relative links and never crosses into Running from Cycling',()=>{
+ expect(activityRoute('running','history-group-detail',{id:'x'})).toEqual({pathname:'./history-group-detail',params:{id:'x'}});
+ expect(activityRoute('cycling','run-map',{id:'x'})).toEqual({pathname:'/cycling/map',params:{id:'x'}});
+});

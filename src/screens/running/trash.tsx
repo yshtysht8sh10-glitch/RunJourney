@@ -1,25 +1,27 @@
+import {activityRoute,useActivityRuntime} from '@/components/activity-runtime';
 import { useCallback, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
 import { Alert, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { RunRepository } from '@/repositories/run-repository';
+
 import { TRASH_RETENTION_MS, TrashedRun } from '@/utils/run-trash';
 import { effectiveRun } from '@/utils/run-model';
 
 export default function TrashScreen() {
+  const {repository:RunRepository,profile,kind}=useActivityRuntime();
   const [runs, setRuns] = useState<TrashedRun[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [loaded, setLoaded] = useState(false);
   const load = useCallback(async () => {
     setRuns(await RunRepository.getTrashedRuns()); setLoaded(true); setError('');
-  }, []);
+  }, [RunRepository]);
   useFocusEffect(useCallback(() => {
     let mounted = true;
     RunRepository.getTrashedRuns().then(records => { if (mounted) { setRuns(records); setLoaded(true); setError(''); } })
       .catch(() => { if (mounted) setError('ごみ箱を読み込めませんでした'); });
     return () => { mounted = false; };
-  }, []));
+  }, [RunRepository]));
   const perform = async (id: string, permanent: boolean) => {
     if (busy) return;
     setBusy(true);
@@ -36,7 +38,7 @@ export default function TrashScreen() {
     finally { setBusy(false); }
   };
   return <SafeAreaView style={styles.screen} edges={['top', 'left', 'right']}>
-    <Pressable accessibilityRole="button" onPress={() => router.replace('/history')} style={styles.button}><Text style={styles.text}>‹ 履歴に戻る</Text></Pressable>
+    <Pressable accessibilityRole="button" onPress={() => router.replace(activityRoute(kind,'history'))} style={styles.button}><Text style={styles.text}>‹ 履歴に戻る</Text></Pressable>
     <Text style={styles.title}>ごみ箱</Text>
     <Text style={styles.note}>移動から7日間は復元できます。7日を過ぎた記録は次の読み込み時に完全に削除されます。</Text>
     {!!error && <Text accessibilityRole="alert" style={styles.text}>{error}</Text>}
@@ -44,7 +46,7 @@ export default function TrashScreen() {
       refreshControl={<RefreshControl refreshing={busy} onRefresh={refresh} tintColor="#E85D2A" />}
       ListEmptyComponent={<Text style={styles.text}>{loaded ? 'ごみ箱は空です' : '読み込み中…'}</Text>}
       renderItem={({ item }) => {
-        const effective = effectiveRun(item);
+        const effective = effectiveRun(item,undefined,profile.distance);
         return <View style={styles.row}>
           <Text style={styles.text}>{new Date(item.startedAt).toLocaleString('ja-JP')}</Text>
           <Text style={styles.text}>{(effective.distanceMeters / 1000).toFixed(2)} km / 全経過 {Math.floor(effective.wallClockElapsed / 60000)}分{Math.floor(effective.wallClockElapsed / 1000) % 60}秒</Text>

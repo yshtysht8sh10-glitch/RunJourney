@@ -1,8 +1,9 @@
+import {useActivityRuntime} from '@/components/activity-runtime';
 import { useEffect, useState } from 'react';
 import { usePaceLeaveGuard } from '@/hooks/use-pace-leave-guard';
 import { Alert, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { DEFAULT_PACE_SETTINGS, formatWorkoutPace, targetPaceSeconds, targetTimeSeconds, validPaceSettings } from '../domain/pace-workout';
-import { PaceSettingsRepository } from '../repositories/pace-settings';
+
 
 /** Text parsing deliberately rejects exponents, signs, blank, NaN and Infinity. */
 export function parseWorkoutClock(text: string, hours = false): number {
@@ -15,6 +16,7 @@ function clock(seconds: number) {
   return `${Math.floor(total / 3600)}:${String(Math.floor(total / 60) % 60).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
 }
 export default function PaceWorkoutSettings() {
+  const {paceSettings:PaceSettingsRepository}=useActivityRuntime();
   const [persisted, setPersisted] = useState(DEFAULT_PACE_SETTINGS);
   const [settings, setSettings] = useState(DEFAULT_PACE_SETTINGS);
   const [distance, setDistance] = useState('5');
@@ -37,7 +39,7 @@ export default function PaceWorkoutSettings() {
       setTolerance(String(s.toleranceSecPerKm)); setFrequency(String(s.voiceIntervalSec)); setLoaded(true);
     });
     return () => { mounted = false; };
-  }, []);
+  }, [PaceSettingsRepository]);
   const numeric = (text: string) => /^\d+(\.\d+)?$/.test(text) ? Number(text) : NaN;
   const km = numeric(distance);
   const paceSeconds = basis === 'pace' ? canonicalPace : targetPaceSeconds(km, parseWorkoutClock(duration, true));

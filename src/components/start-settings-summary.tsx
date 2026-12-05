@@ -1,13 +1,11 @@
 import { useCallback, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 import { Text, View } from 'react-native';
-import { PaceSettingsRepository } from '@/repositories/pace-settings';
 import { formatWorkoutPace, PaceSettings } from '@/domain/pace-workout';
-import { RunSettings } from '@/repositories/run-settings';
-import { ClockSettingsRepository, ClockSettings } from '@/repositories/clock-settings';
-import { VoiceAnnouncement } from '@/services/voice-announcement';
-import { AdaptiveAudio } from '@/services/adaptive-audio';
+import { type ClockSettings } from '@/repositories/clock-settings';
+import {useActivityRuntime} from '@/components/activity-runtime';
 export function StartSettingsSummary() {
+  const {paceSettings:PaceSettingsRepository,runSettings:RunSettings,clockSettings:ClockSettingsRepository,voicePreferences:VoiceAnnouncement,audio:AdaptiveAudio}=useActivityRuntime();
   const [pace, setPace] = useState<PaceSettings | null>(null), [noise, setNoise] = useState<boolean | null>(null);
   const [extra, setExtra] = useState<{ autoStop: boolean; clock: ClockSettings; voice: boolean } | null>(null);
   const [error, setError] = useState('');
@@ -15,7 +13,7 @@ export function StartSettingsSummary() {
     let live = true;
     void Promise.all([PaceSettingsRepository.get(), AdaptiveAudio.enabled(), RunSettings.get(), ClockSettingsRepository.get(), VoiceAnnouncement.enabled()]).then(([p,n,f,c,v])=>{if(live){setPace(p);setNoise(n);setExtra({autoStop:f.autoStop,clock:c,voice:v});setError('');}}).catch(()=>{if(live)setError('設定を読み込めませんでした。設定画面で確認してください。');});
     return ()=>{live=false;};
-  }, []));
+  }, [AdaptiveAudio,ClockSettingsRepository,PaceSettingsRepository,RunSettings,VoiceAnnouncement]));
   return <View style={{width:'100%',padding:14,borderWidth:1,borderColor:'#33424C',borderRadius:12,marginBottom:16}}>
     <Text style={{color:'#F5F2EB',lineHeight:24}}>次のSTARTに適用する保存済み設定</Text>
     <Text style={{color:'#A6A7A9',lineHeight:23}}>{!pace ? '読込中…' : pace.enabled ? `ペース走 ${pace.distanceKm}km / ${formatWorkoutPace(pace.paceSecPerKm)} /km / 許容±${pace.toleranceSecPerKm}秒\nペース音声 ${pace.voice ? `ON・最小${pace.voiceIntervalSec}秒間隔（状態により省略）` : 'OFF'}` : 'ペース走 OFF'}{`\n騒音連動音量 ${noise===null ? '読込中' : noise ? 'ON' : 'OFF'}`}</Text>

@@ -15,7 +15,7 @@ import { validateCyclingSettings } from '@/repositories/cycling-settings';
 import { VOICE_SETTING_KEY } from '@/repositories/activity-settings-keys';
 
 export const CyclingAdaptiveAudio=createAdaptiveAudio(CyclingActivitySettings.storage,id=>activityVoiceId('cycling',id),true);
-type Context={runId:string;generation:number;voice:ReturnType<typeof createActivityVoice>;scope:ReturnType<typeof createActivityAnnouncer>;restored?:Promise<void>};
+type Context={runId:string;generation:number;voice:ReturnType<typeof createActivityVoice>;cues:ReturnType<typeof createGoalCues>;scope:ReturnType<typeof createActivityAnnouncer>;restored?:Promise<void>};
 const contexts=new Map<string,Context>();
 function createContext(run:ActiveRun|RunRecord,generation:number):Context {
  const runId=run.id,fixed=validateCyclingSettings((run as CyclingDraft).cyclingSettings);
@@ -31,7 +31,7 @@ function createContext(run:ActiveRun|RunRecord,generation:number):Context {
  const voice=createActivityVoice({repository:CyclingRepository.repository,storage:runtimeStorage,clockSettings:settings.clock,
   warningSettings:settings.warning,cueSettings:settings.cues,cues,audio:CyclingAdaptiveAudio,announcer,
   distancePolicy:CYCLING_PROFILE.distance,defaultItems:{...DEFAULT_VOICE_ITEMS,speed:CYCLING_PROFILE.voice.defaultSpeed},speedBasis:CYCLING_PROFILE.voice.speedBasis});
- context={runId,generation,voice,scope};return context;
+ context={runId,generation,voice,cues,scope};return context;
 }
 async function contextFor(run:ActiveRun|RunRecord,terminal=false) {
  const runId=run.id;
@@ -82,3 +82,4 @@ export const CyclingServiceVoice={
  stop: (runId?:string)=>runId?CyclingVoice.stop(runId):Promise.resolve(),
  finished: (run:RunRecord)=>CyclingVoice.finished(run),
 };
+export const CyclingGoalCues={update:(run:ActiveRun)=>serviceVoice(run,context=>context.cues.update(run))};
