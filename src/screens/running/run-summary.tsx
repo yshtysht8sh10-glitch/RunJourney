@@ -1,13 +1,15 @@
+import {activityRoute,useActivityRuntime} from '@/components/activity-runtime';
 import { useCallback, useState } from 'react';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Pressable, ScrollView, StyleSheet, Text } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { RunRepository } from '@/repositories/run-repository';
+
 import { RunSummary as SavedRunSummary } from '@/domain/pages';
 import { runMetrics } from '@/domain/review';
 import PaceWorkoutReport from '@/components/pace-workout-report';
 
 export default function RunSummary() {
+  const {repository:RunRepository,kind}=useActivityRuntime();
   const { id } = useLocalSearchParams<{ id: string }>();
   const [run, setRun] = useState<SavedRunSummary | null>(null);
   const [error, setError] = useState('');
@@ -24,7 +26,7 @@ export default function RunSummary() {
     return () => { mounted = false; };
   // A retry deliberately re-runs the focused read, even when the ID is unchanged.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, attempt]));
+  }, [id, attempt,RunRepository]));
   const effective = run ? runMetrics(run) : null;
   const seconds = effective?.pace.secondsPerKm;
   return <SafeAreaView style={styles.screen}><ScrollView contentContainerStyle={styles.content}>
@@ -40,13 +42,13 @@ export default function RunSummary() {
       <Text style={styles.label}>終了：{new Date(run.endedAt).toLocaleString('ja-JP')}</Text>
       <Text testID="summary-saved" style={styles.saved}>履歴に保存しました</Text>
       <PaceWorkoutReport key={run.id} runId={run.id} />
-      <Pressable testID="summary-sync" accessibilityRole="button" style={styles.button} onPress={() => router.push({ pathname: './cloud-sync', params: { runId: run.id } })}><Text style={styles.buttonText}>このRUNをクラウド同期</Text></Pressable>
+      <Pressable testID="summary-sync" accessibilityRole="button" style={styles.button} onPress={() => router.push(activityRoute(kind,'cloud-sync',{runId:run.id}))}><Text style={styles.buttonText}>このRUNをクラウド同期</Text></Pressable>
     </> : <>
       <Text accessibilityRole={error ? 'alert' : undefined} style={styles.text}>{error || '保存した記録を読み込み中…'}</Text>
       {!!error && <Pressable testID="summary-retry" accessibilityRole="button" style={styles.button} onPress={() => setAttempt(value => value + 1)}><Text style={styles.text}>再読み込み</Text></Pressable>}
     </>}
-    <Pressable testID="summary-history" accessibilityRole="button" style={styles.button} onPress={() => router.replace('/history')}><Text style={styles.buttonText}>履歴を見る</Text></Pressable>
-    <Pressable testID="summary-home" accessibilityRole="button" style={styles.button} onPress={() => router.replace('/')}><Text style={styles.buttonText}>ホームへ</Text></Pressable>
+    <Pressable testID="summary-history" accessibilityRole="button" style={styles.button} onPress={() => router.replace(activityRoute(kind,'history'))}><Text style={styles.buttonText}>履歴を見る</Text></Pressable>
+    <Pressable testID="summary-home" accessibilityRole="button" style={styles.button} onPress={() => router.replace(activityRoute(kind,'run'))}><Text style={styles.buttonText}>ホームへ</Text></Pressable>
   </ScrollView></SafeAreaView>;
 }
 

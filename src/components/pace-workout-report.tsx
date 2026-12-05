@@ -3,11 +3,12 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { PaceWorkoutState, formatWorkoutPace, validPaceState } from '../domain/pace-workout';
 import { iteratePages } from '../domain/pages';
 import { pagedDistanceLaps } from '../domain/paged-analysis';
-import { RunRepository } from '../repositories/run-repository';
+import {useActivityRuntime} from '@/components/activity-runtime';
 import { analyzePace } from '../utils/pace-analysis';
 import { achievementMessage } from '../domain/finish-goal';
 
 export default function PaceWorkoutReport({ runId, lazy = false }: { runId: string; lazy?: boolean }) {
+  const {repository:RunRepository,profile}=useActivityRuntime();
   const [requested, setRequested] = useState(!lazy);
   const [state, setState] = useState<PaceWorkoutState | null>(null);
   const [average, setAverage] = useState<number | null>(null);
@@ -35,7 +36,7 @@ export default function PaceWorkoutReport({ runId, lazy = false }: { runId: stri
       }
     })().catch(() => { if (mounted) setError('ペース走の追加分析を読み込めませんでした。走行記録は保持されています。'); });
     return () => { mounted = false; };
-  }, [runId, requested]);
+  }, [runId, requested,RunRepository]);
   if (!requested) return <Pressable accessibilityRole="button" style={styles.button} onPress={() => setRequested(true)}><Text style={styles.text}>ペース走の結果を確認</Text></Pressable>;
   if (!state) return <>{!!achievement && <Text accessibilityRole="alert" style={styles.text}>{achievement}</Text>}{!!error && <Text style={styles.note}>{error}</Text>}</>;
   const segment = state.workout.segments[0];
@@ -52,7 +53,7 @@ export default function PaceWorkoutReport({ runId, lazy = false }: { runId: stri
     {state.unknownIntervals.length > 0 && <Text style={styles.note}>判定できなかった区間：{state.unknownIntervals.map(i => `${new Date(i.start).toLocaleTimeString('ja-JP')}〜${new Date(i.end).toLocaleTimeString('ja-JP')} (${i.reason})`).join('、')}{state.omittedUnknownIntervals ? ` ／ほか${state.omittedUnknownIntervals}区間（合計時間には含む）` : ''}</Text>}
     <Pressable accessibilityRole="button" disabled={busy} style={styles.button} onPress={async () => {
       setBusy(true); setError('');
-      try { setLaps(await pagedDistanceLaps(RunRepository.pagedSource(runId))); }
+      try { setLaps(await pagedDistanceLaps(RunRepository.pagedSource(runId),undefined,profile.distance)); }
       catch (e) { setError(`1kmラップの解析を保留しました: ${String(e)}`); }
       finally { setBusy(false); }
     }}><Text style={styles.text}>{busy ? '解析中…' : '1kmラップを表示'}</Text></Pressable>

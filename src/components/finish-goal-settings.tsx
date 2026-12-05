@@ -1,9 +1,11 @@
+import {useActivityRuntime} from '@/components/activity-runtime';
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
-import { FinishSettings } from '../repositories/finish-settings';
+
 import type { FinishGoal } from '../domain/finish-goal';
 
 export function FinishGoalSettings({ onReady }: { onReady: (ready: boolean) => void }) {
+  const {finishSettings:FinishSettings}=useActivityRuntime();
   const [kind, setKind] = useState<FinishGoal['kind']>('manual');
   const [value, setValue] = useState('');
   const [error, setError] = useState('');
@@ -15,7 +17,7 @@ export function FinishGoalSettings({ onReady }: { onReady: (ready: boolean) => v
       .catch(() => { if (mounted) setError('終了条件を読み込めませんでした。手動終了を選び直してください。'); })
       .finally(() => { if (mounted) setLoading(false); });
     return () => { mounted = false; };
-  }, [onReady]);
+  }, [onReady,FinishSettings]);
   const change = async (nextKind: FinishGoal['kind'], text: string) => {
     const current = ++revision.current;
     setKind(nextKind); setValue(text); onReady(false); setError('');

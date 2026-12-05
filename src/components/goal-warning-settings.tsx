@@ -1,9 +1,11 @@
+import {useActivityRuntime} from '@/components/activity-runtime';
 import { useEffect, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
-import { GoalWarningSettingsRepository } from '@/repositories/goal-warning-settings';
+
 export function GoalWarningSettings() {
+  const {warningSettings:GoalWarningSettingsRepository}=useActivityRuntime();
   const [distance,setDistance]=useState('500'),[seconds,setSeconds]=useState('60'),[ready,setReady]=useState(false),[message,setMessage]=useState('');
-  useEffect(()=>{void GoalWarningSettingsRepository.get().then(v=>{setDistance(String(v.distanceMeters));setSeconds(String(v.timeSeconds));setReady(true);}).catch(e=>setMessage(String(e)));},[]);
+  useEffect(()=>{void GoalWarningSettingsRepository.get().then(v=>{setDistance(String(v.distanceMeters));setSeconds(String(v.timeSeconds));setReady(true);}).catch(e=>setMessage(String(e)));},[GoalWarningSettingsRepository]);
   return <View style={{paddingVertical:16,gap:10}}>
     <Text style={{color:'#F5F2EB',fontSize:18}}>自動終了の予告</Text>
     <Text style={{color:'#A6A7A9'}}>自動終了ONの目標で1回案内します。目標変更が間に合う保証はありません。保存後の次の判定から適用。</Text>

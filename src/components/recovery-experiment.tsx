@@ -1,12 +1,14 @@
+import {useActivityRuntime} from '@/components/activity-runtime';
 import { useCallback, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 import { Text, View } from 'react-native';
-import { RecoverySettings } from '@/repositories/recovery-settings';
-import { RunService } from '@/services/run-service';
-import { RunRepository } from '@/repositories/run-repository';
+
+
+
 import { recoveryAnalysis } from '@/domain/recovery-analysis';
 
 export function RecoveryExperiment() {
+  const {recoverySettings:RecoverySettings,service:RunService,repository:RunRepository,profile}=useActivityRuntime();
   const [enabled, setEnabled] = useState(false), [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ReturnType<typeof recoveryAnalysis> | null>(null), [error, setError] = useState('');
   useFocusEffect(useCallback(()=>{
@@ -24,13 +26,13 @@ export function RecoveryExperiment() {
       if (summary.pointCount > 2048) throw Error('この実験では長大なRUNの分析を見送ります（GPS 2,048点まで）。');
       const run = await RunRepository.getRun(rows[0].id);
       if (!run || run.trashedAt) throw Error('対象記録を確認できません。');
-      if(valid())setResult(recoveryAnalysis(rows, run, rows.length < 1000));
+      if(valid())setResult(recoveryAnalysis(rows, run, rows.length < 1000,profile.distance));
     } catch (e) { if(valid())setError(String(e)); }
     finally { if(valid())setBusy(false); }
     };
     const load=()=>{void start().catch(e=>{if(live){setError(String(e));setBusy(false);}});};
     load();const unsub=RecoverySettings.subscribe(load);return()=>{live=false;unsub();};
-  },[]));
+  },[RecoverySettings,RunRepository,RunService,profile.distance]));
   if(!enabled)return null;
   return <View style={{ paddingHorizontal: 24, paddingVertical: 12 }}>
     <Text style={{color:'#A4D8B5',lineHeight:24}}>疲労・回復分析（実験）{busy?' · 分析中…':''}</Text>

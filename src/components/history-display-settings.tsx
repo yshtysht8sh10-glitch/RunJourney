@@ -1,8 +1,10 @@
+import {useActivityRuntime} from '@/components/activity-runtime';
 import { useEffect, useState } from 'react';
 import { Alert, Pressable, Switch, Text, View } from 'react-native';
-import { HistoryDisplaySettings, type HistoryTimeDisplay } from '@/repositories/history-display';
+import { type HistoryTimeDisplay } from '@/repositories/history-display';
 
 export function HistoryDisplaySettingsPanel() {
+  const {historyDisplay:HistoryDisplaySettings}=useActivityRuntime();
   const [value, setValue] = useState<HistoryTimeDisplay>('timestamps');
   const [busy, setBusy] = useState(true), [failed, setFailed] = useState(false);
   const load = async () => {
@@ -15,7 +17,7 @@ export function HistoryDisplaySettingsPanel() {
     void HistoryDisplaySettings.get().then(next => { if (mounted) setValue(next); })
       .catch(() => { if (mounted) setFailed(true); }).finally(() => { if (mounted) setBusy(false); });
     return () => { mounted = false; };
-  }, []);
+  }, [HistoryDisplaySettings]);
   const save = async (elapsed: boolean) => {
     setBusy(true);
     try { const next = elapsed ? 'elapsed' : 'timestamps'; await HistoryDisplaySettings.save(next); setValue(next); }

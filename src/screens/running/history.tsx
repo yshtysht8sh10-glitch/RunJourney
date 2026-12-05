@@ -5,13 +5,12 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { RecoveryExperiment } from '@/components/recovery-experiment';
 import * as Application from 'expo-application';
-import { HistoryGroupsRepository as Groups } from '@/repositories/history-groups';
+import {activityRoute,useActivityRuntime} from '@/components/activity-runtime';
 import type { summarizeGroup } from '@/domain/history-groups';
 import { historyRows } from '@/domain/history-list';
 import { BuildInfo } from '@/components/build-info';
-import { RunService } from '@/services/run-service';
 import { RunHistoryItem } from '@/types/run';
-import { HistoryDisplaySettings, historyElapsed, type HistoryTimeDisplay } from '@/repositories/history-display';
+import { historyElapsed, type HistoryTimeDisplay } from '@/repositories/history-display';
 
 const dateFormatter = new Intl.DateTimeFormat('ja-JP', {
   year: 'numeric', month: '2-digit', day: '2-digit',
@@ -26,6 +25,7 @@ function formatRunDateTime(value: string | undefined) {
 }
 
 export default function HistoryScreen() {
+  const runtime=useActivityRuntime(),{service:RunService,historyDisplay:HistoryDisplaySettings,groups:Groups}=runtime;
   const [timeDisplay, setTimeDisplay] = useState<HistoryTimeDisplay>('timestamps');
   const [runs, setRuns] = useState<RunHistoryItem[]>([]);
   const [groupViews,setGroupViews]=useState<{id:string;value:ReturnType<typeof summarizeGroup>}[]>([]);
@@ -35,7 +35,7 @@ export default function HistoryScreen() {
   const [loadError, setLoadError] = useState('');
   const load = useCallback(async () => {
     try { const display = await HistoryDisplaySettings.get(); const page = await RunService.getHistoryPage(); setTimeDisplay(display); setRuns(page); setHasMore(page.length === 100); setLoadError('');
-      if(Application.applicationId === 'app.runjourney.mobile.test') {
+      if(runtime.richHistory&&Application.applicationId === 'app.runjourney.mobile.test') {
         const groups=await Groups.get();
         const views=await Promise.allSettled(groups.map(async g=>({id:g.id,value:await Groups.preview(g.memberIds,g.continuous)})));
         setGroupViews(views.filter((r):r is PromiseFulfilledResult<{id:string;value:ReturnType<typeof summarizeGroup>}>=>(r.status==='fulfilled')).map(r=>r.value));
@@ -43,7 +43,7 @@ export default function HistoryScreen() {
       }
     }
     catch (error) { setLoadError(error instanceof Error ? error.message : '履歴を読み込めませんでした'); }
-  }, []);
+  }, [runtime,RunService,HistoryDisplaySettings,Groups]);
 
   useFocusEffect(useCallback(() => { load().catch(() => undefined); }, [load]));
 
@@ -63,19 +63,19 @@ export default function HistoryScreen() {
   return (
     <View style={styles.background}>
       <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
-        <Text style={styles.title}>履歴</Text>
+        <Text style={styles.title}>{runtime.kind==='cycling'?'サイクリング履歴':'履歴'}</Text>
         {loadError ? <Text accessibilityRole="alert" style={styles.emptyText}>履歴の読み込みに失敗しました。{loadError}</Text> : null}
-        <Pressable testID="open-trash" accessibilityRole="button" onPress={() => router.push('/trash')} style={{ paddingHorizontal: 24, paddingVertical: 14 }}><Text style={styles.date}>ごみ箱 ›</Text></Pressable>
+        {runtime.richHistory&&<Pressable testID="open-trash" accessibilityRole="button" onPress={() => router.push(activityRoute(runtime.kind,'trash'))} style={{ paddingHorizontal: 24, paddingVertical: 14 }}><Text style={styles.date}>ごみ箱 ›</Text></Pressable>}
         <View style={styles.buildInfo}><BuildInfo /></View>
         <FlatList
-          ListHeaderComponent={Application.applicationId === 'app.runjourney.mobile.test' ? <><Pressable accessibilityRole="button" onPress={()=>router.push('./history-groups')} style={{paddingVertical:16}}><Text style={styles.date}>表示グループを作成・解除 ›</Text></Pressable><RecoveryExperiment /></> : null}
+          ListHeaderComponent={runtime.richHistory&&Application.applicationId === 'app.runjourney.mobile.test' ? <><Pressable accessibilityRole="button" onPress={()=>router.push(activityRoute(runtime.kind,'history-groups'))} style={{paddingVertical:16}}><Text style={styles.date}>表示グループを作成・解除 ›</Text></Pressable><RecoveryExperiment /></> : null}
           data={visibleRows}
           keyExtractor={(item) => item.id}
           onEndReached={() => { void more(); }}
           onEndReachedThreshold={0.5}
           contentContainerStyle={runs.length ? styles.list : styles.emptyList}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor="#E85D2A" />}
-          ListEmptyComponent={loadError ? null : <View style={styles.empty}><Text style={styles.emptyTitle}>まだ記録がありません</Text><Text style={styles.emptyText}>最初のランニングを始めましょう。</Text></View>}
+          ListEmptyComponent={loadError ? null : <View style={styles.empty}><Text style={styles.emptyTitle}>まだ記録がありません</Text><Text style={styles.emptyText}>{runtime.kind==='cycling'?'最初のサイクリングを始めましょう。':'最初のランニングを始めましょう。'}</Text></View>}
           renderItem={({ item }) => {
             const group = 'groupValue' in item ? item.groupValue : null;
             const normal = 'groupValue' in item ? null : item;
@@ -85,7 +85,7 @@ export default function HistoryScreen() {
             const active = group?.recordedRunningMs ?? normal!.activeRunningTime;
             const speed = group ? (active > 0 ? distance / active * 3600 : null) : normal!.kmPerHour;
             return (
-              <Pressable accessibilityRole="button" accessibilityLabel={group ? `表示グループ ${group.memberIds.length} RUNの詳細` : '走行履歴の詳細'} onPress={() => router.push(group ? { pathname: './history-group-detail', params: { id: item.id.slice(8) } } : { pathname: '/run-detail', params: { id: item.id } })} style={styles.row}>
+              <Pressable accessibilityRole="button" accessibilityLabel={group ? `表示グループ ${group.memberIds.length} RUNの詳細` : '走行履歴の詳細'} onPress={() => router.push(group ? activityRoute(runtime.kind,'history-group-detail',{id:item.id.slice(8)}) : activityRoute(runtime.kind,'run-detail',{id:item.id}))} style={styles.row}>
                 <View testID="history-when" style={styles.when}>
                   <View style={styles.dateTime}>
                   <Text testID="history-date" style={styles.date}>{started ? dateFormatter.format(started) : '日付不明'}</Text>

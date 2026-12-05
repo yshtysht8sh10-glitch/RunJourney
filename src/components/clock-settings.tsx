@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Alert, Pressable, Switch, Text, View } from 'react-native';
-import { CLOCK_INTERVALS, ClockSettingsRepository, DEFAULT_CLOCK, type ClockSettings } from '@/repositories/clock-settings';
-import { RunService } from '@/services/run-service';
-import { VoiceAnnouncement } from '@/services/voice-announcement';
+import { CLOCK_INTERVALS, DEFAULT_CLOCK, type ClockSettings } from '@/repositories/clock-settings';
+import {useActivityRuntime} from '@/components/activity-runtime';
 export function CurrentTimeSettings() {
+  const {clockSettings:ClockSettingsRepository,service:RunService,announcements:VoiceAnnouncement}=useActivityRuntime();
   const [value, setValue] = useState(DEFAULT_CLOCK), [busy, setBusy] = useState(true);
-  useEffect(() => { ClockSettingsRepository.get().then(setValue).catch(e => Alert.alert('設定読込失敗', String(e))).finally(() => setBusy(false)); }, []);
+  useEffect(() => { ClockSettingsRepository.get().then(setValue).catch(e => Alert.alert('設定読込失敗', String(e))).finally(() => setBusy(false)); }, [ClockSettingsRepository]);
   const save = async (next: ClockSettings) => {
     setBusy(true);
     try { await ClockSettingsRepository.save(next); setValue(next); await VoiceAnnouncement.restore(await RunService.getActiveRun()); }

@@ -1,13 +1,15 @@
+import {useActivityRuntime} from '@/components/activity-runtime';
 import { useCallback, useMemo, useState } from 'react';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Alert, Pressable, ScrollView, StyleSheet, Text } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { RunRepository } from '@/repositories/run-repository';
+
 import { RunRecord } from '@/types/run';
 import { recoveryPreview } from '@/utils/run-recovery';
 
 const duration = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
 export default function RunRecovery() {
+  const {repository:RunRepository,profile}=useActivityRuntime();
   const { id } = useLocalSearchParams<{ id: string }>();
   const [run, setRun] = useState<RunRecord | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState('');
   useFocusEffect(useCallback(() => {
@@ -18,12 +20,12 @@ export default function RunRecovery() {
       setRun(found ?? null); if (!found) setError('記録が見つかりません');
     }).catch(() => mounted && setError('記録を読み込めませんでした'));
     return () => { mounted = false; };
-  }, [id]));
+  }, [id,RunRepository]));
   const result = useMemo(() => {
     if (!run) return null;
-    try { return { preview: recoveryPreview(run), error: '' }; }
+    try { return { preview: recoveryPreview(run,profile.distance), error: '' }; }
     catch (err) { return { preview: null, error: err instanceof Error ? err.message : String(err) }; }
-  }, [run]);
+  }, [run,profile.distance]);
   const save = async (enabled: boolean) => {
     if (!run || busy) return;
     setBusy(true);

@@ -1,11 +1,12 @@
+import {useActivityRuntime} from '@/components/activity-runtime';
 import { useEffect, useState } from 'react';
 import { Alert, Pressable, Switch, Text, View } from 'react-native';
-import { AdaptiveAudio } from '@/services/adaptive-audio';
-import { RunService } from '@/services/run-service';
+
 
 export function NoiseVolumeSettings() {
+  const {audio:AdaptiveAudio,service:RunService}=useActivityRuntime();
   const [enabled, setEnabled] = useState(false), [busy, setBusy] = useState(false);
-  useEffect(() => { void AdaptiveAudio.enabled().then(setEnabled); }, []);
+  useEffect(() => { void AdaptiveAudio.enabled().then(setEnabled); }, [AdaptiveAudio]);
   const change = async (value: boolean) => {
     setBusy(true);
     try {
