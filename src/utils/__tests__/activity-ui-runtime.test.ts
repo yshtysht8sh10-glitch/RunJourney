@@ -95,6 +95,13 @@ test('shared Cycling map keeps old OFF gate and returns to Cycling detail',async
  expect(source).not.toHaveBeenCalled();expect(JSON.stringify(tree!.toJSON())).toContain('設定でOFF');
 });
 
+test('blocked Cycling START stays disabled and explains the pending owner',async()=>{
+ const service={...CYCLING_UI_RUNTIME.service,restoreActiveRun:async()=>null,getActiveRun:async()=>null,subscribeFinish:()=>()=>{}};
+ await mount(Measure,{...CYCLING_UI_RUNTIME,service,blocked:true});
+ expect(JSON.stringify(tree!.toJSON())).toContain('開始・終了処理');
+ expect(tree!.root.findAll(node=>node.props.accessibilityRole==='button'&&node.props.disabled===true).length).toBeGreaterThan(0);
+});
+
 test('route mapping preserves legacy Running relative links and never crosses into Running from Cycling',()=>{
  expect(activityRoute('running','history-group-detail',{id:'x'})).toEqual({pathname:'./history-group-detail',params:{id:'x'}});
  expect(activityRoute('cycling','run-map',{id:'x'})).toEqual({pathname:'/cycling/map',params:{id:'x'}});

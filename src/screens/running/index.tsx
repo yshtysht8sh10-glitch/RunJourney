@@ -143,6 +143,7 @@ export default function RunScreen() {
             <>
               <Text style={styles.readyTitle}>{runtime.kind==='cycling'?'サイクリングを記録しよう。':<>今日の一歩を{`\n`}記録しよう。</>}</Text>
               <Text style={styles.description}>START後は画面をOFFにしても記録が続きます。位置情報は「常に許可」を選択してください。</Text>
+              {runtime.blocked&&<Text style={styles.description}>別用途の計測、または開始・終了処理が続いています。計測へ戻って確認してください。</Text>}
               {runtime.ui.advancedSettings&&<StartSettingsSummary />}
               {runtime.ui.goals&&<FinishGoalSettings onReady={setFinishReady} />}
               <Pressable accessibilityRole="button" disabled={busy || runtime.blocked || runtime.ui.goals&&!finishReady} onPress={start} style={({ pressed }) => [styles.startButton, pressed && styles.pressed, (busy || runtime.blocked || runtime.ui.goals&&!finishReady) && styles.disabled]}>
