@@ -2,13 +2,17 @@ import { useRef, useState } from 'react';
 import { router } from 'expo-router';
 import { Alert, Pressable, ScrollView, StyleSheet, Text } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { RunRepository } from '@/repositories/run-repository';
-import { exportBackup, pickBackup } from '@/services/run-export';
+import {activityRoute,useActivityRuntime} from '@/components/activity-runtime';
 import { Backup, previewImport } from '@/utils/run-backup';
 import { SqlSnapshot } from '@/repositories/sqlite-store';
 
 type Preview = ReturnType<typeof previewImport> & { name: string; backup: Backup; snapshot?: SqlSnapshot };
 export default function DataTransfer() {
+  const runtime=useActivityRuntime();
+  return runtime.transfer.available?<EnabledDataTransfer/>:<SafeAreaView><Text>この運動種別のバックアップは未接続です。元データは保持しています。</Text></SafeAreaView>;
+}
+function EnabledDataTransfer(){
+  const {repository:RunRepository,transfer:{exportBackup,pickBackup},kind}=useActivityRuntime();
   const [preview, setPreview] = useState<Preview | null>(null);
   const [busy, setBusy] = useState(false);
   const locked = useRef(false);
@@ -36,7 +40,7 @@ export default function DataTransfer() {
             protectedIds: preview.snapshot.protectedIds?.filter(id => preview.additions.some(run => run.id === id) || preview.snapshot?.draft?.id === id) })
           : await RunRepository.importRuns(preview.additions);
         setPreview(null);
-        Alert.alert('Import完了', `${result.added}件を追加しました\n${result.skipped + preview.duplicates}件の重複をスキップしました`, [{ text: '履歴を見る', onPress: () => router.push('/history') }, { text: 'OK' }]);
+        Alert.alert('Import完了', `${result.added}件を追加しました\n${result.skipped + preview.duplicates}件の重複をスキップしました`, [{ text: '履歴を見る', onPress: () => router.push(activityRoute(kind,'history')) }, { text: 'OK' }]);
       }) },
     ]);
   };

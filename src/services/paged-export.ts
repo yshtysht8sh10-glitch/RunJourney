@@ -3,7 +3,8 @@ import * as Sharing from "expo-sharing";
 import * as Crypto from "expo-crypto";
 import { RunRepository } from "../repositories/run-repository";
 import { pagedFileLines } from "../domain/paged-file";
-export async function exportPagedRun(id: string) {
+export function createPagedRunExport(source:typeof RunRepository.pagedSource,available=true){return async function exportPagedRun(id: string) {
+  if(!available)throw Error('この運動種別の安全なページExportは未接続です');
   if (!(await Sharing.isAvailableAsync()))
     throw new Error("この端末では共有を利用できません");
   const file = new File(
@@ -14,7 +15,7 @@ export async function exportPagedRun(id: string) {
   let handle: ReturnType<File["open"]> | undefined;
   try {
     handle = file.open(FileMode.WriteOnly);
-    for await (const line of pagedFileLines([RunRepository.pagedSource(id)])) {
+    for await (const line of pagedFileLines([source(id)])) {
       handle.writeBytes(new TextEncoder().encode(line));
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
@@ -28,4 +29,5 @@ export async function exportPagedRun(id: string) {
     handle?.close();
     if (file.exists) file.delete();
   }
-}
+};}
+export const exportPagedRun=createPagedRunExport(RunRepository.pagedSource);

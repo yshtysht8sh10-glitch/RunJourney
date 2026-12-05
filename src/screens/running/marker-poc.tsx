@@ -4,21 +4,23 @@ import { router, useFocusEffect } from 'expo-router';
 import { Alert, Platform, Pressable, ScrollView, Share, StyleSheet, Text } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { isStandaloneTest } from '@/utils/build';
-import { RunRepository } from '@/repositories/run-repository';
+import {activityRoute,useActivityRuntime,useActivityDiagnostics} from '@/components/activity-runtime';
 
 type Status = { state: string; count?: number; mode?: string; lastLabel?: string; failure?: string; endReason?: string; ready?: boolean; accepting?: boolean; rejected?: number; lastResult?: string; acceptanceReason?: string };
-function bridge() {
-  if (Platform.OS !== 'android' || !isStandaloneTest()) return null;
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  return require('../../../modules/run-announcer').default as typeof import('../../../modules/run-announcer').default;
-}
+
 export default function MarkerPoc() {
+  const ports=useActivityRuntime().diagnostics;return ports?<EnabledMarkerPoc/>:<SafeAreaView><Text>この運動種別の診断は未接続です。</Text></SafeAreaView>;
+}
+function EnabledMarkerPoc() {
+  const ports=useActivityDiagnostics();
+  const {repository:RunRepository,kind}=useActivityRuntime();
+  const bridge=useCallback(()=>{if(Platform.OS !== 'android' || !isStandaloneTest())return null;return ports.native();},[ports]);
   const [status, setStatus] = useState<Status>({ state: 'OFF' });
   const [pending, setPending] = useState(false);
   useFocusEffect(useCallback(() => {
     const read = () => { try { setStatus(JSON.parse(bridge()?.markerStats?.() ?? '{"state":"UNAVAILABLE"}')); } catch { setStatus({ state: 'UNAVAILABLE' }); } };
     read(); const timer = setInterval(read, 500); return () => clearInterval(timer);
-  }, []));
+  }, [bridge]));
   const control = async (action: 'trial' | 'field' | 'protocol' | 'off') => {
     setPending(true);
     try {
@@ -72,7 +74,7 @@ export default function MarkerPoc() {
       const text = await bridge()?.markerRead?.(); if (!text) throw Error('保存記録なし');
       await Share.share({ title: 'RunJourney marker log', message: text });
     } catch (e) { Alert.alert('読取りできませんでした', String(e)); } })()}><Text style={styles.text}>直近マーカーを認証・復号して共有</Text></Pressable>
-    <Pressable style={styles.button} onPress={() => router.push('/')}><Text style={styles.text}>ラン画面へ</Text></Pressable>
+    <Pressable style={styles.button} onPress={() => router.push(activityRoute(kind,'run'))}><Text style={styles.text}>ラン画面へ</Text></Pressable>
   </ScrollView></SafeAreaView>;
 }
 const styles = StyleSheet.create({screen:{flex:1,backgroundColor:'#111418'},content:{padding:20,gap:14},title:{color:'#fff',fontSize:23,fontWeight:'700'},text:{color:'#fff',fontSize:16,lineHeight:24},status:{color:'#7ee0b3',fontSize:18},error:{color:'#ffb0a8'},button:{backgroundColor:'#303941',padding:16,borderRadius:10},disabled:{opacity:0.4}});

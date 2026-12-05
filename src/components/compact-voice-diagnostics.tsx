@@ -1,13 +1,13 @@
 import { useRef, useState } from 'react';
 import { Alert, Pressable, Text, View } from 'react-native';
-import native from '../../modules/run-announcer';
+import {useActivityDiagnostics,useActivityRuntime} from './activity-runtime';
 import { compactVoiceStats, readCompactVoiceLog } from '../services/compact-voice-log';
-import { exportVoiceLog } from '../services/run-export';
 
 export function CompactVoiceDiagnostics({ runId }: { runId?: string }) {
-  return <CompactVoiceDiagnosticsForRun key={runId ?? 'none'} runId={runId} />;
+  return useActivityRuntime().diagnostics?<CompactVoiceDiagnosticsForRun key={runId ?? 'none'} runId={runId} />:null;
 }
 function CompactVoiceDiagnosticsForRun({ runId }: { runId?: string }) {
+  const {native:readNative}=useActivityDiagnostics(),{transfer:{exportVoiceLog}}=useActivityRuntime();
   const [stats, setStats] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -16,7 +16,7 @@ function CompactVoiceDiagnosticsForRun({ runId }: { runId?: string }) {
     if (!runId || lock.current) return;
     lock.current = true; setBusy(true); setError('');
     try {
-      const next = await compactVoiceStats(native, runId); setStats(next);
+      const native=readNative();const next = await compactVoiceStats(native, runId); setStats(next);
       if (exporting) await exportVoiceLog(await readCompactVoiceLog(native, runId));
     } catch (e) { const message = e instanceof Error ? e.message : '読み取れませんでした'; setError(message); if (exporting) Alert.alert('音声追跡ログ', message); }
     finally { lock.current = false; setBusy(false); }

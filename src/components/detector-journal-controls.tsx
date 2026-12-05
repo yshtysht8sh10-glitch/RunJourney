@@ -1,11 +1,12 @@
 import { useCallback, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { DetectorJournal, detectorJournalAllowed, detectorJournalNative, replayLocalDetectorJournal } from '@/services/detector-journal';
-import { runDetectorDeviceProbe, verifyStoredDetectorDeviceProbes } from '@/services/detector-device-probe';
+import {useActivityDiagnostics,useActivityRuntime} from '@/components/activity-runtime';
+
 import { useFocusEffect } from 'expo-router';
-import { RunRepository } from '@/repositories/run-repository';
+
 
 export function DetectorJournalDetails({ buildGitHash }: { buildGitHash: string }) {
+  const {journal:DetectorJournal,allowed:detectorJournalAllowed,journalNative:detectorJournalNative,replay:replayLocalDetectorJournal,runProbe:runDetectorDeviceProbe,verifyProbes:verifyStoredDetectorDeviceProbes}=useActivityDiagnostics();
   const [message, setMessage] = useState('OFF（起動ごとにOFF・端末内暗号化・共有対象外）');
   const [busy, setBusy] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -45,6 +46,8 @@ export function DetectorJournalDetails({ buildGitHash }: { buildGitHash: string 
 
 
 export function DetectorJournalControls({ buildGitHash }: { buildGitHash: string }) {
+  const {journal:DetectorJournal,allowed:detectorJournalAllowed,journalNative:detectorJournalNative}=useActivityDiagnostics();
+  const {repository:RunRepository}=useActivityRuntime();
   const [status, setStatus] = useState(DetectorJournal.status);
   const [sealedId, setSealedId] = useState<string>();
   const [incompleteId, setIncompleteId] = useState<string>();
@@ -70,7 +73,7 @@ export function DetectorJournalControls({ buildGitHash }: { buildGitHash: string
     if (detectorJournalAllowed()) void update();
     const timer = setInterval(()=>{if(detectorJournalAllowed()) void update();},1000);
     return ()=>{mounted=false;clearInterval(timer);};
-  }, []));
+  }, [DetectorJournal,detectorJournalAllowed,detectorJournalNative]));
   if (!detectorJournalAllowed()) return null;
   const armed = status === 'ARMED', recording = status === 'RECORDING';
   const state = armed ? 'ARMED（START待ち）' : recording ? 'RECORDING（診断記録中）'
