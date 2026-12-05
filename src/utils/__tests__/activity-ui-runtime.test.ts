@@ -102,6 +102,11 @@ test('blocked Cycling START stays disabled and explains the pending owner',async
  expect(tree!.root.findAll(node=>node.props.accessibilityRole==='button'&&node.props.disabled===true).length).toBeGreaterThan(0);
 });
 
+test('Cycling map preference read failure is not reported as OFF',async()=>{
+ jest.spyOn(CYCLING_UI_RUNTIME.mapSettings,'get').mockRejectedValueOnce(Error('synthetic read'));
+ await mount(Detail);const text=JSON.stringify(tree!.toJSON());expect(text).toContain('地図設定を確認できません');expect(text).not.toContain('設定でOFF');
+});
+
 test('route mapping preserves legacy Running relative links and never crosses into Running from Cycling',()=>{
  expect(activityRoute('running','history-group-detail',{id:'x'})).toEqual({pathname:'./history-group-detail',params:{id:'x'}});
  expect(activityRoute('cycling','run-map',{id:'x'})).toEqual({pathname:'/cycling/map',params:{id:'x'}});
