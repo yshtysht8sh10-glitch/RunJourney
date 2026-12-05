@@ -32,6 +32,13 @@ function fixture(profile:MeasurementProfile) {
 }
 const seed=()=>({id:'same-id',startedAt:new Date(Date.now()-60000).toISOString(),createdAt:'',updatedAt:'',distanceMeters:0,points:[]});
 
+test.each(['id','startedAt'] as const)('initialization cannot mutate the fixed %s even in place',async field=>{
+ const f=fixture(RUNNING_PROFILE);
+ const service=createActivityService({...f.dependencies,async initializeRun(run){run[field]='changed';return run;}});
+ try{await expect(service.startRun()).rejects.toThrow('識別情報');expect(await f.store.getDraft()).toBeNull();}
+ finally{f.native.close();}
+});
+
 test('fresh START does not overwrite a same-ID draft committed during settings I/O',async()=>{
  const f=fixture(RUNNING_PROFILE);
  const preserved={...seed(),features:{autoStop:true,break:true},finishGoal:{kind:'time' as const,activeMs:600000}};

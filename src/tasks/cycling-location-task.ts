@@ -10,7 +10,15 @@ export async function ingestCyclingLocationBatch(locations: Location.LocationObj
   const updated = await deliverActivityLocations('cycling', locations, receivedAt, true,
     () => CyclingRepository.getActive(), locations => CyclingRepository.ingest(
       locations.map(location => locationObservation(location, receivedAt)), appState));
-  if (updated && !updated.endedAt) void CyclingVoice.update(updated, receivedAt).catch(error => console.warn('Cycling voice unavailable; GPS retained', error));
+  if (updated && !updated.endedAt) {
+    if(updated.finishGoal&&updated.finishGoal.kind!=='manual'){
+      // The shared goal STOP drains input leases: invoke only after delivery.
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const {CyclingService}=require('@/services/cycling-service') as typeof import('@/services/cycling-service');
+      if(await CyclingService.checkGoal(updated))return updated;
+    }
+    void CyclingVoice.update(updated, receivedAt).catch(error => console.warn('Cycling voice unavailable; GPS retained', error));
+  }
   return updated;
 }
 if (!TaskManager.isTaskDefined(CYCLING_LOCATION_TASK_NAME)) TaskManager.defineTask<{ locations: Location.LocationObject[] }>(CYCLING_LOCATION_TASK_NAME, async ({ data, error }) => {

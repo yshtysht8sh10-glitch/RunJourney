@@ -57,10 +57,28 @@ export const CyclingVoice={
   if(announceStart)await context.voice.started(run);
   await context.voice.updateRun(run);await context.scope.flush();
  },
- async stop(run:CyclingDraft):Promise<void>{
+ async stop(value:CyclingDraft|string):Promise<void>{
+  const run=typeof value==='string'?await CyclingRepository.getActive():value;
+  if(!run||typeof value==='string'&&run.id!==value)throw Error('CYCLING_VOICE_STOP_ID');
   const context=await contextFor(run,true);context.voice.stop(run.id);await context.scope.flush();
  },
  async finished(run:RunRecord):Promise<void>{
   const context=await contextFor(run,true);await context.voice.finished(run);await context.scope.flush();
  },
+};
+
+// Service lifecycle uses the same coordinator as task updates. A missing TTS
+// bridge must not turn successful GPS startup or SQL saving into a failure.
+async function serviceVoice(run:ActiveRun|RunRecord,operation:(context:Context)=>Promise<unknown>){
+ try{const context=await contextFor(run);await operation(context);await context.scope.flush();}
+ catch(error){console.warn('Cycling voice unavailable; recording retained',error);}
+}
+export const CyclingServiceVoice={
+ async restore(run:ActiveRun|null){if(run&&!run.endedAt)await CyclingVoice.update(run as CyclingDraft).catch(error=>console.warn('Cycling voice restore unavailable',error));},
+ async started(run:ActiveRun){await serviceVoice(run,context=>context.voice.started(run));},
+ async updateRun(run:ActiveRun){await CyclingVoice.update(run as CyclingDraft).catch(error=>console.warn('Cycling voice update unavailable',error));},
+ async goalChanged(run:ActiveRun){await serviceVoice(run,context=>context.voice.goalChanged(run));},
+ async beforeGoal(run:ActiveRun){await serviceVoice(run,context=>context.voice.beforeGoal(run));},
+ stop: (runId?:string)=>runId?CyclingVoice.stop(runId):Promise.resolve(),
+ finished: (run:RunRecord)=>CyclingVoice.finished(run),
 };
