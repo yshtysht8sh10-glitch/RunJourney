@@ -108,8 +108,9 @@ const RunService = {
       updatedAt: now,
     };
     if(dependencies.initializeRun){
+      const identity={id:active.id,startedAt:active.startedAt};
       const initialized=await dependencies.initializeRun(active);
-      if(initialized.id!==active.id||initialized.startedAt!==active.startedAt)throw Error('計測開始時の保存先・識別情報を変更できません');
+      if(initialized.id!==identity.id||initialized.startedAt!==identity.startedAt)throw Error('計測開始時の保存先・識別情報を変更できません');
       active=initialized;
     }
     const owner = guarded ? await MeasurementSessions.ensure(purpose, active.id, Date.parse(now)) : null;
@@ -225,7 +226,8 @@ const RunService = {
       serviceFinishClockPort.stop();
       // Scoped bridges enqueue asynchronously. Drain delivery before releasing
       // this owner; speech failure cannot cancel a durable RUN save.
-      try { const stopped=serviceVoicePort.stop(frozen.id); if(stopped)await stopped; }
+      const stopped=serviceVoicePort.stop(frozen.id);
+      if(stopped)try { await stopped; }
       catch(error){console.warn('Voice stop failed; recording retained',error);}
       serviceAudioPort.finish(frozen.id);
       await gps.stop();
