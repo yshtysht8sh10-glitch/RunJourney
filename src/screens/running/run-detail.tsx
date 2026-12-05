@@ -6,7 +6,6 @@ import {activityRoute,useActivityRuntime} from '@/components/activity-runtime';
 import { RunRecord } from '@/types/run';
 import { effectiveRun } from '@/utils/run-model';
 import { isStandaloneTest } from '@/utils/build';
-import { exportAnalysis } from '@/services/run-export';
 import { RunSummary } from '@/domain/pages';
 import NativeRunPages from '@/components/native-run-pages';
 import PaceWorkoutReport from '@/components/pace-workout-report';
@@ -37,7 +36,8 @@ export default function RunDetail() {
   return summary.pointCount>2048 ? <NativeRunPages summary={summary}/> : <LegacyRunDetail/>;
 }
 function LegacyRunDetail() {
-  const {repository:RunRepository,profile,kind}=useActivityRuntime();
+  const {repository:RunRepository,profile,kind,transfer}=useActivityRuntime();
+  const {exportAnalysis}=transfer;
   const { id } = useLocalSearchParams<{ id: string }>();
   const [run, setRun] = useState<RunRecord | null>(null);
   const [busy, setBusy] = useState(false);
@@ -95,13 +95,13 @@ function LegacyRunDetail() {
       <Text style={styles.title}>データ情報・Export</Text>
       <Text style={styles.text}>GPSポイント {run.points.length}件</Text>
       <Text style={styles.note}>Analysis Exportには正確な緯度経度は含まれません。走行日時・活動情報は含まれます。</Text>
-      <Pressable testID="analysis-export" accessibilityRole="button" disabled={busy} style={styles.button} onPress={async () => {
+      {transfer.available&&<Pressable testID="analysis-export" accessibilityRole="button" disabled={busy} style={styles.button} onPress={async () => {
         if (busy) return;
         setBusy(true);
         try { await exportAnalysis(run); }
         catch (err) { Alert.alert('Exportできませんでした', String(err)); }
         finally { setBusy(false); }
-      }}><Text style={styles.text}>Analysis MarkdownをExport</Text></Pressable>
+      }}><Text style={styles.text}>Analysis MarkdownをExport</Text></Pressable>}
       {isStandaloneTest() && <Pressable accessibilityRole="button" onPress={() => router.push(activityRoute(kind,'diagnostics',{id:run.id}))} style={styles.button}><Text style={styles.text}>この記録のDiagnostics</Text></Pressable>}
       <Text style={styles.title}>管理操作</Text>
       <Pressable testID="move-to-trash" accessibilityRole="button" disabled={busy} onPress={trash} style={[styles.destructive, busy && styles.disabled]}><Text style={styles.text}>ごみ箱へ移動</Text></Pressable>

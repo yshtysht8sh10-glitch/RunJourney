@@ -4,23 +4,26 @@ import { router, useFocusEffect } from 'expo-router';
 import { Alert, Platform, Pressable, ScrollView, Share, StyleSheet, Text } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Application from 'expo-application';
-import { RunRepository } from '@/repositories/run-repository';
-import { SensorDiagnostics } from '@/services/sensor-diagnostics';
-import { DetectorJournal } from '@/services/detector-journal';
+import {activityRoute,useActivityRuntime,useActivityDiagnostics} from '@/components/activity-runtime';
 
-function bridge() {
-  if (Platform.OS !== 'android' || Application.applicationId !== 'app.runjourney.mobile.test') return null;
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  return require('../../../modules/run-announcer').default as typeof import('../../../modules/run-announcer').default;
-}
+
+
+
 export default function SensorDiagnosticsScreen() {
+  const ports=useActivityRuntime().diagnostics;return ports?<EnabledSensorDiagnosticsScreen/>:<SafeAreaView><Text>この運動種別の診断は未接続です。</Text></SafeAreaView>;
+}
+function EnabledSensorDiagnosticsScreen() {
+  const ports=useActivityDiagnostics();
+  const {repository:RunRepository,kind}=useActivityRuntime();
+  const {sensor:SensorDiagnostics,journal:DetectorJournal}=ports;
+  const bridge=useCallback(()=>{if(Platform.OS !== 'android' || Application.applicationId !== 'app.runjourney.mobile.test')return null;return ports.native();},[ports]);
   const [status, setStatus] = useState<Record<string, unknown>>({ state: 'OFF' });
   const [position, setPosition] = useState('WAIST_POUCH');
   const [pending, setPending] = useState(false);
   useFocusEffect(useCallback(() => {
     const read = () => { try { setStatus(JSON.parse(bridge()?.sensorStats?.() ?? '{"state":"UNAVAILABLE"}')); } catch { /* Preserve display. */ } };
     read(); const timer = setInterval(read, 1000); return () => clearInterval(timer);
-  }, []));
+  }, [bridge]));
   const action = async (name: 'arm' | 'armMetrics' | 'off' | 'bench') => {
     setPending(true);
     try {
@@ -51,7 +54,7 @@ export default function SensorDiagnosticsScreen() {
     {button('机上60秒採取（RUNは開始しない）', () => void action('bench'), busy)}
     <Text style={styles.text}>実走では元GPS診断もARMEDにしてください。5条件の順番：直立→足プラプラ→その場で弾む→歩行→走行Uターン→走行Uターン→歩行→その場で弾む→足プラプラ→直立。</Text>
     <Text style={styles.text}>各区間の開始と終了でShokzを1回ずつ、合計20回。歩行・Uターンでは止まらず、区間境界を押します。動作は本人の申告ラベルで、センサーから正解を生成しません。</Text>
-    {button('5条件マーカー画面へ', () => router.push('/marker-poc'))}
+    {button('5条件マーカー画面へ', () => router.push(activityRoute(kind,'marker-poc')))}
     {button('認証・保存件数を確認（共有は本人操作）', () => void (async () => {
       try { const result = await bridge()?.sensorRead?.(); if (!result) throw Error('保存記録なし'); await Share.share({ title: 'Sensor diagnostic verification', message: result }); }
       catch (e) { Alert.alert('認証読取り', String(e)); }
@@ -61,7 +64,7 @@ export default function SensorDiagnosticsScreen() {
       catch (e) { Alert.alert('状態ログの認証', String(e)); }
     })(), busy)}
     <Text selectable style={styles.text}>{JSON.stringify(status, null, 2)}</Text>
-    {button('ラン画面へ（通常START）', () => router.push('/'))}
+    {button('ラン画面へ（通常START）', () => router.push(activityRoute(kind,'run')))}
   </ScrollView></SafeAreaView>;
 }
 const styles = StyleSheet.create({ screen: { flex: 1, backgroundColor: '#111418' }, content: { padding: 20, gap: 12 }, title: { color: '#fff', fontSize: 22, fontWeight: '700' }, text: { color: '#fff', fontSize: 16, lineHeight: 24 }, status: { color: '#7ee0b3', fontSize: 20 }, button: { backgroundColor: '#303941', padding: 14, borderRadius: 10 } });

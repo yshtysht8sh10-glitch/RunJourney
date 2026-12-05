@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 import { detectorSnapshot, journalDecode, journalEncode, createDetectorJournalReplay } from '@/domain/detector-journal';
 import { ActiveRun } from '@/types/run';
 import { RawLocationObservation, GpsObservationSession, ObservationAdmission } from '@/utils/gps-observation';
+import type {DistancePolicy} from '@/domain/measurement-profile';
 
 type Transport = { open(): Promise<string>; offer(payload: string): boolean; stop(): void };
 export class DetectorJournalRecorder {
@@ -114,16 +115,17 @@ export const detectorJournalNative = () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   return require('../../modules/run-announcer').default as typeof import('../../modules/run-announcer').default;
 };
-export const DetectorJournal = new DetectorJournalRecorder({
-  open: async () => { const native = detectorJournalNative(); if (!native.detectorJournalOpen) throw new Error('missing'); return native.detectorJournalOpen(); },
-  offer: payload => detectorJournalNative().detectorJournalOffer?.(payload) === true,
-  stop: () => { if (detectorJournalAllowed()) detectorJournalNative().detectorJournalStop?.(); },
-}, detectorJournalAllowed, 95 * 60_000);
+export function createDetectorJournal(native=detectorJournalNative,allowed=detectorJournalAllowed){return new DetectorJournalRecorder({
+  open: async () => { const bridge = native(); if (!bridge.detectorJournalOpen) throw new Error('missing'); return bridge.detectorJournalOpen(); },
+  offer: payload => native().detectorJournalOffer?.(payload) === true,
+  stop: () => { if (allowed()) native().detectorJournalStop?.(); },
+}, allowed, 95 * 60_000);}
+export const DetectorJournal = createDetectorJournal();
 
 /** Internal memory-only reader, never Share/Backup/console. Run only with capture OFF. */
-export async function replayLocalDetectorJournal(id: string, legacy = false, readBudgetMs = Infinity) {
-  const native = detectorJournalNative();
-  const replay = createDetectorJournalReplay();
+export function createDetectorJournalReader(readNative=detectorJournalNative,policy?:DistancePolicy){return async function replayLocalDetectorJournal(id: string, legacy = false, readBudgetMs = Infinity) {
+  const native = readNative();
+  const replay = createDetectorJournalReplay(policy);
   let token: string | undefined;
   let recordsRead = 0, pages = 0, authenticatedRecords = 0, decryptions = 0;
   let firstPageMs: number | undefined;
@@ -157,3 +159,5 @@ export async function replayLocalDetectorJournal(id: string, legacy = false, rea
     if (token) await native.detectorJournalCloseReader!(token);
   }
 }
+;}
+export const replayLocalDetectorJournal=createDetectorJournalReader();

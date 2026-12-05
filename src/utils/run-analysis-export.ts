@@ -1,6 +1,7 @@
 import { RunRecord } from '@/types/run';
 import { effectiveRun, RUN_CONTROL } from '@/utils/run-model';
 import { MARATHON_METERS } from '@/utils/pace-analysis';
+import type {DistancePolicy} from '@/domain/measurement-profile';
 
 const numeric = (value: number | null | undefined, digits = 2) => value != null && Number.isFinite(value) ? value.toFixed(digits) : 'N/A';
 const duration = (seconds: number | null) => {
@@ -9,9 +10,9 @@ const duration = (seconds: number | null) => {
   return `${Math.floor(rounded / 3600)}:${String(Math.floor(rounded / 60) % 60).padStart(2, '0')}:${String(rounded % 60).padStart(2, '0')}`;
 };
 const safeText = (value: string) => value.replace(/[\r\n|<>]/g, ' ');
-export function serializeAnalysis(run: RunRecord, generatedAt = Date.now()): string {
+export function serializeAnalysis(run: RunRecord, generatedAt = Date.now(),policy?:DistancePolicy): string {
   if (run.trashedAt !== undefined) throw new Error('ごみ箱の記録は分析Export対象外です');
-  const effective = effectiveRun(run);
+  const effective = effectiveRun(run,undefined,policy);
   const accuracies = run.points.map(p => p.accuracy).filter((v): v is number => v !== undefined && Number.isFinite(v) && v >= 0);
   const intervals = run.points.slice(1).map((p, i) => p.timestamp - run.points[i].timestamp).filter(v => Number.isFinite(v) && v >= 0);
   const average = (values: number[]) => values.length ? values.reduce((sum, v) => sum + v, 0) / values.length : null;

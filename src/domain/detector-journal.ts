@@ -1,6 +1,7 @@
 import { ActiveRun } from '@/types/run';
 import { GpsObservationSession, RawLocationObservation, ObservationAdmission } from '@/utils/gps-observation';
 import { detectStop } from '@/utils/run-model';
+import type {DistancePolicy} from './measurement-profile';
 
 // Tagged non-finite values preserve rejected fixes; JSON null would change admission.
 export const journalEncode = (value: unknown) => JSON.stringify(value, (_key, v) =>
@@ -24,7 +25,7 @@ export type JournalRecord = { seq: number; wallAt: number; monoAt: number; kind:
 export type ReplayResult = { complete: boolean; batches: number; inputs: number; evaluations: number; mismatches: string[] };
 
 /** Pure offline replay. Recorded batches retain arrival order; ingest performs its existing within-batch sort. */
-export function createDetectorJournalReplay() {
+export function createDetectorJournalReplay(policy?:DistancePolicy) {
   const result: ReplayResult = { complete: false, batches: 0, inputs: 0, evaluations: 0, mismatches: [] };
   let session: GpsObservationSession | undefined;
   let run: ActiveRun | undefined;
@@ -65,7 +66,7 @@ export function createDetectorJournalReplay() {
       if (!accepted || !run || !admissionSeen) { mismatch(record, 'OUTPUT_WITHOUT_INPUT'); return; }
       if (!equalJournal(accepted, d.input)) mismatch(record, 'ADMISSION_ORDER_WINDOW_OR_PERSIST');
       // Detector's only wall-clock field is diagnostic receivedAt; excluded by snapshot.
-      run = detectorSnapshot(detectStop(run, accepted.point, 'live-observation', accepted.window));
+      run = detectorSnapshot(detectStop(run, accepted.point, 'live-observation', accepted.window,policy?.maxSpeedMetersPerSecond));
       if (!equalJournal(run, d.after)) mismatch(record, 'DETECTOR_OUTPUT');
       result.evaluations++;
     } else if (record.kind === 'BATCH_END') {
@@ -83,8 +84,8 @@ export function createDetectorJournalReplay() {
   } };
 }
 
-export function replayDetectorJournal(records: JournalRecord[]): ReplayResult {
-  const replay = createDetectorJournalReplay();
+export function replayDetectorJournal(records: JournalRecord[],policy?:DistancePolicy): ReplayResult {
+  const replay = createDetectorJournalReplay(policy);
   records.forEach(record => replay.push(record));
   return replay.finish();
 }
