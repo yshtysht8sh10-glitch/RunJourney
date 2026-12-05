@@ -1,15 +1,21 @@
 import { Platform } from 'react-native';
 
-let timer: ReturnType<typeof setInterval> | undefined;
-let subscription: { remove(): void } | undefined;
-let checking = false;
+let activeClock: object | undefined;
 /** Android foreground-service pulse also runs when JS timers are background-throttled.
  * The persisted active clock is authoritative; a delayed pulse never shifts the end.
  */
-export const FinishClock = {
+export function createFinishClock(scoped=false) {
+let timer: ReturnType<typeof setInterval> | undefined;
+let subscription: { remove(): void } | undefined;
+let checking = false;
+const identity={};
+const FinishClock = {
   start(check: () => Promise<unknown>, previewMs = 0) {
+    if(activeClock&&activeClock!==identity)throw Error('別用途の終了時計が動作中です');
     this.stop();
+    activeClock=identity;
     const pulse = () => {
+      if(activeClock!==identity)return;
       if (checking) return;
       checking = true;
       void check().catch(() => undefined).finally(() => { checking = false; });
@@ -31,6 +37,8 @@ export const FinishClock = {
   stop() {
     if (timer) clearInterval(timer);
     timer = undefined; subscription?.remove(); subscription = undefined;
+    if(activeClock&&activeClock!==identity||scoped&&activeClock!==identity)return;
+    if(activeClock===identity)activeClock=undefined;
     if (Platform.OS === 'android') {
       try {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -39,3 +47,6 @@ export const FinishClock = {
     }
   },
 };
+return FinishClock;
+}
+export const FinishClock = createFinishClock();

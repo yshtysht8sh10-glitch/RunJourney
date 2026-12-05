@@ -24,14 +24,15 @@ export type ActivityServiceDependencies = {
  gps: ReturnType<typeof createActivityGps>;
  repository: typeof RunRepository;
  runSettings: typeof RunSettings;
- voice: typeof VoiceAnnouncement;
+ voice: Pick<typeof VoiceAnnouncement,'restore'|'started'|'finished'|'goalChanged'|'beforeGoal'|'updateRun'> & {stop(runId?:string):void|Promise<void>};
  paceSettings: typeof PaceSettingsRepository;
  clockSettings: typeof ClockSettingsRepository;
  finishSettings: typeof FinishSettings;
  audio: typeof AdaptiveAudio;
  finishClock: typeof FinishClock;
- sensors: typeof SensorDiagnostics;
+ sensors: Pick<typeof SensorDiagnostics,'runId'|'begin'|'end'> | null;
  topSettings: typeof TopSettingsRepository;
+ initializeRun?: (run: ActiveRun) => Promise<ActiveRun>;
 };
 /** One fixed activity owns the service state and data ports for its entire lifetime. */
 export function createActivityService(dependencies: ActivityServiceDependencies) {
@@ -55,7 +56,7 @@ async function startLocationTask(): Promise<void> {
   if (await gps.shouldRefresh(isStandaloneTest())) {
     const active = await serviceRepositoryPort.getActiveRun();
     await gps.start(isStandaloneTest(), !!active?.features?.autoStop);
-    if (active) { serviceSensorPort.runId = active.id; serviceSensorPort.begin(active.id); }
+    if (active && serviceSensorPort) { serviceSensorPort.runId = active.id; serviceSensorPort.begin(active.id); }
   }
 }
 
@@ -69,6 +70,7 @@ const RunService = {
     await gps.requestPermissions();
     // Evidence/settings precede any ordinary DB open on new activity builds.
     const guarded = measurementOwnershipAvailable();
+    if(purpose==='cycling'&&!guarded)throw Error('このAPKはサイクリング計測に未対応です');
     const top = guarded ? await serviceTopSettingsPort.get() : null;
     const existing = await serviceRepositoryPort.getActiveRun();
     const pendingOwner = guarded ? await MeasurementSessions.forStart(purpose) : null;
@@ -91,7 +93,7 @@ const RunService = {
     let paceWorkout: ActiveRun['paceWorkout'];
     try { paceWorkout = createPaceWorkout(await servicePaceSettingsPort.get(), Date.parse(now)); }
     catch (error) { console.warn('Pace settings unavailable', error); }
-    const active: ActiveRun = {
+    let active: ActiveRun = {
       id: pendingOwner?.sessionId ?? Crypto.randomUUID(),
       startedAt: now,
       distanceMeters: 0,
@@ -105,6 +107,11 @@ const RunService = {
       createdAt: now,
       updatedAt: now,
     };
+    if(dependencies.initializeRun){
+      const initialized=await dependencies.initializeRun(active);
+      if(initialized.id!==active.id||initialized.startedAt!==active.startedAt)throw Error('計測開始時の保存先・識別情報を変更できません');
+      active=initialized;
+    }
     const owner = guarded ? await MeasurementSessions.ensure(purpose, active.id, Date.parse(now)) : null;
     // The initial read precedes settings I/O. Another writer may have committed
     // a draft meanwhile, even with the same session ID. Creation must be atomic.
@@ -129,6 +136,7 @@ const RunService = {
     const active = await serviceRepositoryPort.getActiveRun();
     if (!active) return null;
     if (active.endedAt) return active;
+    if(purpose==='cycling'&&!measurementOwnershipAvailable())throw Error('このAPKはサイクリング計測に未対応です');
     if (measurementOwnershipAvailable()) await MeasurementSessions.activate(await MeasurementSessions.ensure(purpose, active.id, Date.parse(active.startedAt)));
     if (active.finishGoal?.kind === 'time') serviceFinishClockPort.start(() => RunService.checkGoal());
     await serviceVoicePort.restore(active);
@@ -215,10 +223,13 @@ const RunService = {
       completionLog('FROZEN', { runId: frozen.id, finishGoal: frozen.finishGoal ?? { kind: 'manual' }, achievement: frozen.achievement,
         state: frozen.events?.at(-1)?.state ?? 'RUNNING', endedAt: frozen.endedAt, distanceMeters: frozen.distanceMeters });
       serviceFinishClockPort.stop();
-      serviceVoicePort.stop(frozen.id);
+      // Scoped bridges enqueue asynchronously. Drain delivery before releasing
+      // this owner; speech failure cannot cancel a durable RUN save.
+      try { const stopped=serviceVoicePort.stop(frozen.id); if(stopped)await stopped; }
+      catch(error){console.warn('Voice stop failed; recording retained',error);}
       serviceAudioPort.finish(frozen.id);
       await gps.stop();
-      serviceSensorPort.end(frozen.id);
+      serviceSensorPort?.end(frozen.id);
       const saved = await serviceRepositoryPort.finishActiveRun(frozen.endedAt!);
       if (saved) {
         lastFinished = saved;
