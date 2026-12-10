@@ -145,7 +145,8 @@ internal object SensorDiagnostics : SensorEventListener {
         .setRandomizedEncryptionRequired(true).build())
     }.generateKey()
   }
-  fun control(c: Context, action: String, value: String): Boolean {
+  fun control(c: Context, action: String, value: String): Boolean = LegacyMeasurementControl.run(c, false) { controlAccepted(c, action, value) }
+  private fun controlAccepted(c: Context, action: String, value: String): Boolean {
     if (!allowed(c)) return false
     initialize(c)
     if (action == "gpsStatus") { gpsStatus = value; return true }
@@ -160,14 +161,14 @@ internal object SensorDiagnostics : SensorEventListener {
       c.getSystemService(NotificationManager::class.java).cancel(6036)
       val armedSession = session
       cached = JSONObject().put("state", "ARMED").put("displayState", "ARMED").put("sessionId", armedSession).toString()
-      handler.post { if (state == "ARMED" && session == armedSession) {
+      LegacyMeasurementControl.post(c, handler) { if (state == "ARMED" && session == armedSession) {
         readiness.reset(); timings.clear(); lastAccelReceived = 0; lastGyroReceived = 0; labelCount = 0
         cached = snapshot().toString()
       } }
       changed("ARMED_SET"); return true
     }
-    if (action == "off") { if (state == "ARMED") { state = "OFF"; changed("USER_DISARMED") } else handler.post { finish("USER_ENDED", true) }; return true }
-    if (action == "begin") { handler.post {
+    if (action == "off") { if (state == "ARMED") { state = "OFF"; changed("USER_DISARMED") } else LegacyMeasurementControl.post(c, handler) { finish("USER_ENDED", true) }; return true }
+    if (action == "begin") { LegacyMeasurementControl.post(c, handler) {
       if (runId == value && state in listOf("STARTING", "RECORDING", "CLOSING", "SEALED", "INCOMPLETE")) return@post
       if (runId != value) restoredSummary = null
       runId = value; audit("RUN_START")
@@ -183,11 +184,11 @@ internal object SensorDiagnostics : SensorEventListener {
     if (action == "bench") {
       if (state in listOf("STARTING", "RECORDING", "CLOSING")) return false
       sensorsEnabled = true; position = "DESK"; state = "ARMED"; session = UUID.randomUUID().toString(); warning = ""; changed("DESK_ARMED")
-      handler.post { begin(c.applicationContext, "bench-" + UUID.randomUUID(), "DESK", 60_000L) }; return true
+      LegacyMeasurementControl.post(c, handler) { begin(c.applicationContext, "bench-" + UUID.randomUUID(), "DESK", 60_000L) }; return true
     }
-    if (action == "endRun") { handler.post { if (runId == value) { audit("RUN_END", seal = true); finish("RUN_FINISH", true) } }; return true }
-    if (action == "gpsEnded") { handler.post { if (mode == "RUN" && runId == value) finish("GPS_DIAGNOSTIC_ENDED", true) }; return true }
-    if (action == "gpsFailed") { handler.post { if (mode == "RUN" && runId == value) finish("GPS_DIAGNOSTIC_FAILED", false) }; return true }
+    if (action == "endRun") { LegacyMeasurementControl.post(c, handler) { if (runId == value) { audit("RUN_END", seal = true); finish("RUN_FINISH", true) } }; return true }
+    if (action == "gpsEnded") { LegacyMeasurementControl.post(c, handler) { if (mode == "RUN" && runId == value) finish("GPS_DIAGNOSTIC_ENDED", true) }; return true }
+    if (action == "gpsFailed") { LegacyMeasurementControl.post(c, handler) { if (mode == "RUN" && runId == value) finish("GPS_DIAGNOSTIC_FAILED", false) }; return true }
     if (action == "testWriteFailure") {
       if (state != "RECORDING") return false
       failNextWrite = true; return true

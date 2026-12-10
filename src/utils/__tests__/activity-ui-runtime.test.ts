@@ -1,3 +1,5 @@
+import * as environment from '@/components/activity-environment';
+import {RUNNING_UI_RUNTIME} from '@/components/activity-runtime';
 /// <reference types="node" />
 import {DatabaseSync} from 'node:sqlite';
 import {createElement,type ComponentType} from 'react';
@@ -122,4 +124,18 @@ test.each([DataTransfer,CloudSync,Diagnostics,SensorScreen,MarkerScreen])('unpub
 test('route mapping preserves legacy Running relative links and never crosses into Running from Cycling',()=>{
  expect(activityRoute('running','history-group-detail',{id:'x'})).toEqual({pathname:'./history-group-detail',params:{id:'x'}});
  expect(activityRoute('cycling','run-map',{id:'x'})).toEqual({pathname:'/cycling/map',params:{id:'x'}});
+});
+
+
+test('Running diagnostic resource screens explain the other-purpose restriction before reading ports',async()=>{
+ const spy=jest.spyOn(environment,'useActivityResourceBlocked').mockReturnValue(true);
+ const runtime={...RUNNING_UI_RUNTIME,diagnostics:{...RUNNING_UI_RUNTIME.diagnostics!,native:jest.fn(()=>{throw Error('must not read resources');})}};
+ try {
+  for(const screen of [Diagnostics,SensorScreen,MarkerScreen]) {
+   await mount(screen,runtime);
+   expect(JSON.stringify(tree!.toJSON())).toContain('別用途の計測中');
+   expect(runtime.diagnostics.native).not.toHaveBeenCalled();
+   await act(async()=>{tree!.unmount();});
+  }
+ }finally{spy.mockRestore();}
 });

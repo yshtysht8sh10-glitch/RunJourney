@@ -25,7 +25,19 @@ class FinishClockService : Service() {
       handler.postDelayed(this, 1000)
     }
   }
+  private var acceptedControlStart = false
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    var admitted = false
+    val result = LegacyMeasurementControl.forPurpose(this, intent?.getStringExtra("activityClockPurpose") ?: "running", START_NOT_STICKY, LegacyMeasurementControl.expected(intent)) {
+      admitted = true; onAcceptedStartCommand(intent, flags, startId)
+    }
+    // A newly-created, rejected foreground service must not hit Android's
+    // foreground deadline. Never stop an existing other-purpose service.
+    if (!admitted && !acceptedControlStart) stopSelf()
+    return result
+  }
+  private fun onAcceptedStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    acceptedControlStart = true
     val lease=intent?.getLongExtra("previewMs",0)?:0
     val upgradingPreview=previewUntil>0 && lease<=0
     previewUntil=if(lease>0)android.os.SystemClock.elapsedRealtime()+lease.coerceIn(1,if(intent?.getBooleanExtra("journalProbe",false)==true)90000 else 30000) else 0

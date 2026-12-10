@@ -48,7 +48,8 @@ class RunMarkerService : Service() {
     fun active() = state in listOf("STARTING", "RECORDING", "CLOSING")
     private fun acceptanceReason() = MarkerAcceptance.reason(state, ready, mode == "protocol", SensorDiagnostics.recording(), count)
     private fun test(c: Context) = c.packageName == PACKAGE
-    fun control(c: Context, action: String): Boolean {
+    fun control(c: Context, action: String): Boolean = LegacyMeasurementControl.run(c, false) { state -> controlAccepted(c, action, state) }
+    private fun controlAccepted(c: Context, action: String, controlState: JSONObject): Boolean {
       if (test(c) && action == "testAckFailure") {
         if (!protocolActive() || !ready) return false
         failNextAck = true
@@ -59,7 +60,7 @@ class RunMarkerService : Service() {
       if (action != "off" && (alive || state in listOf("STARTING", "RECORDING", "CLOSING"))) return false
       val intent = Intent(c, RunMarkerService::class.java).putExtra("action", action)
       if (action == "off" && state !in listOf("STARTING", "RECORDING")) return true
-      c.startForegroundService(intent); return true
+      c.startForegroundService(LegacyMeasurementControl.stamp(intent, controlState)); return true
     }
     fun stats(c: Context): String = if (!test(c)) JSONObject().put("state", "UNAVAILABLE").toString() else JSONObject()
       .put("state", state).put("count", count).put("mode", mode).put("lastLabel", lastLabel)
@@ -126,7 +127,19 @@ class RunMarkerService : Service() {
   }
   private fun stamp() = JSONObject().put("wall", System.currentTimeMillis()).put("elapsed", SystemClock.elapsedRealtime())
     .put("uptime", SystemClock.uptimeMillis())
+  private var acceptedControlStart = false
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    var admitted = false
+    val result = LegacyMeasurementControl.forPurpose(this, "running", START_NOT_STICKY, LegacyMeasurementControl.expected(intent)) {
+      admitted = true; onAcceptedStartCommand(intent, flags, startId)
+    }
+    // A newly-created, rejected foreground service must not hit Android's
+    // foreground deadline. Never stop an existing other-purpose service.
+    if (!admitted && !acceptedControlStart) stopSelf()
+    return result
+  }
+  private fun onAcceptedStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    acceptedControlStart = true
     if (!test(this)) { stopSelf(); return START_NOT_STICKY }
     getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("run-markers", "実停止マーカー（Test）", NotificationManager.IMPORTANCE_LOW))
     startForeground(6073, Notification.Builder(this, "run-markers").setSmallIcon(applicationInfo.icon)

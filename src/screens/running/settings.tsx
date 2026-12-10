@@ -1,3 +1,4 @@
+import {useActivityResourceBlocked} from '@/components/activity-environment';
 import { useCallback, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
 import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
@@ -19,6 +20,7 @@ import { RouteMapSettingsPanel } from '@/components/route-map-settings';
 
 export default function SettingsScreen() {
   const runtime=useActivityRuntime(),{runSettings:RunSettings,service:RunService,voicePreferences:VoiceAnnouncement}=runtime;
+  const resourceBlocked=useActivityResourceBlocked(runtime.kind);
   const [features, setFeatures] = useState(DEFAULT_RUN_FEATURES);
   const [enabled, setEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -86,7 +88,8 @@ export default function SettingsScreen() {
         <Text style={[styles.label, styles.copy]}>{labels[key]}</Text>
         <Switch value={items[key]} onValueChange={() => toggleItem(key)} />
       </View>)}
-    <Pressable accessibilityRole="button" onPress={() => VoiceAnnouncement.test().catch((error) => Alert.alert('音声テストに失敗しました', String(error)))} style={styles.testButton}>
+    {resourceBlocked && <Text style={{color:'#A6A7A9'}}>別用途の計測中は試聴を停止しています。設定はこの種目の次回用に保持します。</Text>}
+    <Pressable accessibilityRole="button" disabled={resourceBlocked} onPress={() => VoiceAnnouncement.test().catch((error) => Alert.alert('音声テストに失敗しました', String(error)))} style={styles.testButton}>
       <Text style={styles.label}>音声通知をテスト</Text>
     </Pressable>
     {isStandaloneTest()&&runtime.ui.diagnostics && <Pressable accessibilityRole="button" onPress={() => requestPaceLeave(() => router.push(activityRoute(runtime.kind,'diagnostics')))} style={styles.testButton}><Text style={styles.label}>Auto Stop Diagnostics（Test）</Text></Pressable>}</>}

@@ -1,3 +1,4 @@
+import {useActivityResourceBlocked} from '@/components/activity-environment';
 import { TestDiagnosticStatus } from '@/components/test-diagnostic-status';
 import { useCallback, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
@@ -10,7 +11,10 @@ import {activityRoute,useActivityRuntime,useActivityDiagnostics} from '@/compone
 
 
 export default function SensorDiagnosticsScreen() {
-  const ports=useActivityRuntime().diagnostics;return ports?<EnabledSensorDiagnosticsScreen/>:<SafeAreaView><Text>この運動種別の診断は未接続です。</Text></SafeAreaView>;
+  const runtime=useActivityRuntime();
+  const blocked=useActivityResourceBlocked(runtime.kind);
+  const ports=runtime.diagnostics;
+  if(blocked)return <SafeAreaView><Text>別用途の計測中は診断・試聴・マーカーを操作できません。記録は保持しています。</Text></SafeAreaView>;return ports?<EnabledSensorDiagnosticsScreen/>:<SafeAreaView><Text>この運動種別の診断は未接続です。</Text></SafeAreaView>;
 }
 function EnabledSensorDiagnosticsScreen() {
   const ports=useActivityDiagnostics();

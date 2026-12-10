@@ -1,3 +1,4 @@
+import {useActivityResourceBlocked} from '@/components/activity-environment';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
@@ -15,7 +16,10 @@ import { DetectorJournalControls, DetectorJournalDetails } from '@/components/de
 import { CompactVoiceDiagnostics } from '@/components/compact-voice-diagnostics';
 
 export default function Diagnostics() {
-  const ports=useActivityRuntime().diagnostics;
+  const runtime=useActivityRuntime();
+  const blocked=useActivityResourceBlocked(runtime.kind);
+  const ports=runtime.diagnostics;
+  if(blocked)return <SafeAreaView><Text>別用途の計測中は診断・試聴・マーカーを操作できません。記録は保持しています。</Text></SafeAreaView>;
   return ports?<EnabledDiagnostics/>:<SafeAreaView><Text>この運動種別の診断は未接続です。元データは保持しています。</Text></SafeAreaView>;
 }
 function EnabledDiagnostics(){
