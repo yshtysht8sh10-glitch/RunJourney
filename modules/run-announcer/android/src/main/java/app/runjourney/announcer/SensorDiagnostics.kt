@@ -161,13 +161,15 @@ internal object SensorDiagnostics : SensorEventListener {
       c.getSystemService(NotificationManager::class.java).cancel(6036)
       val armedSession = session
       cached = JSONObject().put("state", "ARMED").put("displayState", "ARMED").put("sessionId", armedSession).toString()
-      LegacyMeasurementControl.post(c, handler) { if (state == "ARMED" && session == armedSession) {
+      handler.post { if (state == "ARMED" && session == armedSession) {
         readiness.reset(); timings.clear(); lastAccelReceived = 0; lastGyroReceived = 0; labelCount = 0
         cached = snapshot().toString()
       } }
       changed("ARMED_SET"); return true
     }
-    if (action == "off") { if (state == "ARMED") { state = "OFF"; changed("USER_DISARMED") } else LegacyMeasurementControl.post(c, handler) { finish("USER_ENDED", true) }; return true }
+    // Accepted cleanup belongs to the captured diagnostic session, not the next
+    // measurement owner. It must still release the old sensors after RUN STOP.
+    if (action == "off") { if (state == "ARMED") { state = "OFF"; changed("USER_DISARMED") } else { val endingSession = session; handler.post { if (session == endingSession) finish("USER_ENDED", true) } }; return true }
     if (action == "begin") { LegacyMeasurementControl.post(c, handler) {
       if (runId == value && state in listOf("STARTING", "RECORDING", "CLOSING", "SEALED", "INCOMPLETE")) return@post
       if (runId != value) restoredSummary = null
@@ -186,9 +188,9 @@ internal object SensorDiagnostics : SensorEventListener {
       sensorsEnabled = true; position = "DESK"; state = "ARMED"; session = UUID.randomUUID().toString(); warning = ""; changed("DESK_ARMED")
       LegacyMeasurementControl.post(c, handler) { begin(c.applicationContext, "bench-" + UUID.randomUUID(), "DESK", 60_000L) }; return true
     }
-    if (action == "endRun") { LegacyMeasurementControl.post(c, handler) { if (runId == value) { audit("RUN_END", seal = true); finish("RUN_FINISH", true) } }; return true }
-    if (action == "gpsEnded") { LegacyMeasurementControl.post(c, handler) { if (mode == "RUN" && runId == value) finish("GPS_DIAGNOSTIC_ENDED", true) }; return true }
-    if (action == "gpsFailed") { LegacyMeasurementControl.post(c, handler) { if (mode == "RUN" && runId == value) finish("GPS_DIAGNOSTIC_FAILED", false) }; return true }
+    if (action == "endRun") { val endingSession = session; handler.post { if (session == endingSession && runId == value) { audit("RUN_END", seal = true); finish("RUN_FINISH", true) } }; return true }
+    if (action == "gpsEnded") { val endingSession = session; handler.post { if (session == endingSession && mode == "RUN" && runId == value) finish("GPS_DIAGNOSTIC_ENDED", true) }; return true }
+    if (action == "gpsFailed") { val endingSession = session; handler.post { if (session == endingSession && mode == "RUN" && runId == value) finish("GPS_DIAGNOSTIC_FAILED", false) }; return true }
     if (action == "testWriteFailure") {
       if (state != "RECORDING") return false
       failNextWrite = true; return true
