@@ -145,7 +145,8 @@ internal object SensorDiagnostics : SensorEventListener {
         .setRandomizedEncryptionRequired(true).build())
     }.generateKey()
   }
-  fun control(c: Context, action: String, value: String): Boolean {
+  fun control(c: Context, action: String, value: String): Boolean = LegacyMeasurementControl.run(c, false) { controlAccepted(c, action, value) }
+  private fun controlAccepted(c: Context, action: String, value: String): Boolean {
     if (!allowed(c)) return false
     initialize(c)
     if (action == "gpsStatus") { gpsStatus = value; return true }
@@ -166,8 +167,10 @@ internal object SensorDiagnostics : SensorEventListener {
       } }
       changed("ARMED_SET"); return true
     }
-    if (action == "off") { if (state == "ARMED") { state = "OFF"; changed("USER_DISARMED") } else handler.post { finish("USER_ENDED", true) }; return true }
-    if (action == "begin") { handler.post {
+    // Accepted cleanup belongs to the captured diagnostic session, not the next
+    // measurement owner. It must still release the old sensors after RUN STOP.
+    if (action == "off") { if (state == "ARMED") { state = "OFF"; changed("USER_DISARMED") } else { val endingSession = session; handler.post { if (session == endingSession) finish("USER_ENDED", true) } }; return true }
+    if (action == "begin") { LegacyMeasurementControl.post(c, handler) {
       if (runId == value && state in listOf("STARTING", "RECORDING", "CLOSING", "SEALED", "INCOMPLETE")) return@post
       if (runId != value) restoredSummary = null
       runId = value; audit("RUN_START")
@@ -183,11 +186,11 @@ internal object SensorDiagnostics : SensorEventListener {
     if (action == "bench") {
       if (state in listOf("STARTING", "RECORDING", "CLOSING")) return false
       sensorsEnabled = true; position = "DESK"; state = "ARMED"; session = UUID.randomUUID().toString(); warning = ""; changed("DESK_ARMED")
-      handler.post { begin(c.applicationContext, "bench-" + UUID.randomUUID(), "DESK", 60_000L) }; return true
+      LegacyMeasurementControl.post(c, handler) { begin(c.applicationContext, "bench-" + UUID.randomUUID(), "DESK", 60_000L) }; return true
     }
-    if (action == "endRun") { handler.post { if (runId == value) { audit("RUN_END", seal = true); finish("RUN_FINISH", true) } }; return true }
-    if (action == "gpsEnded") { handler.post { if (mode == "RUN" && runId == value) finish("GPS_DIAGNOSTIC_ENDED", true) }; return true }
-    if (action == "gpsFailed") { handler.post { if (mode == "RUN" && runId == value) finish("GPS_DIAGNOSTIC_FAILED", false) }; return true }
+    if (action == "endRun") { val endingSession = session; handler.post { if (session == endingSession && runId == value) { audit("RUN_END", seal = true); finish("RUN_FINISH", true) } }; return true }
+    if (action == "gpsEnded") { val endingSession = session; handler.post { if (session == endingSession && mode == "RUN" && runId == value) finish("GPS_DIAGNOSTIC_ENDED", true) }; return true }
+    if (action == "gpsFailed") { val endingSession = session; handler.post { if (session == endingSession && mode == "RUN" && runId == value) finish("GPS_DIAGNOSTIC_FAILED", false) }; return true }
     if (action == "testWriteFailure") {
       if (state != "RECORDING") return false
       failNextWrite = true; return true

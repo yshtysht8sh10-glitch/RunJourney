@@ -25,6 +25,15 @@ class MeasurementOwnership(private val context: Context, private val ioCheck: (S
 
   companion object { private val monitor = Any(); private val ensuredDirectories = mutableSetOf<String>() }
 
+  /** The non-exported Android services and Expo module share this process. Keep
+   * control dispatch atomic with this process's ownership mutations, including
+   * handler callbacks. Durable ownership itself still uses its OS file lock.
+   * Legacy installations need no ownership file to use their normal controls. */
+  internal fun <T> withControlState(block: (JSONObject) -> T): T = synchronized(monitor) {
+    val state = if (stateFile.exists() || File(stateFile.path + ".bak").exists()) JSONObject(command("read")) else fresh()
+    block(state)
+  }
+
   private fun fresh() = JSONObject().put("version", 1).put("generation", 0L)
     .put("binding", JSONObject.NULL).put("leases", JSONObject())
 

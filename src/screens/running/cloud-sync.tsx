@@ -15,14 +15,17 @@ import {
   signInWithEmailAndPassword,
   signOut,
 } from "firebase/auth";
-import { syncClient } from "../../sync/firebase";
+import {useActivityRuntime} from '@/components/activity-runtime';
 import { PagedSyncQueue } from "../../sync/paged-protocol";
-import { RunRepository } from "../../repositories/run-repository";
-import { nativeQueue } from "../../sync/native-queue";
 import { RunSummary } from "../../domain/pages";
 
 // Separate opt-in screen. Recording/STOP and production data paths never depend on sync.
 export default function CloudSyncScreen() {
+  const runtime=useActivityRuntime();
+  return runtime.sync.available?<EnabledCloudSync/>:<View><Text>この運動種別のクラウド同期は未接続です。元データは保持しています。</Text></View>;
+}
+function EnabledCloudSync(){
+  const {repository:RunRepository,sync:{client:syncClient,queue:nativeQueue}}=useActivityRuntime();
   const { runId } = useLocalSearchParams<{ runId?: string }>();
   const inFlight = useRef(false);
   const [mode, setMode] = useState<CloudMode>("production");

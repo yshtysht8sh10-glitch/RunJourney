@@ -33,6 +33,7 @@ type RunAnnouncer = {
   appendDiagnostic?(payload: string): void;
   previewFinishClock?(leaseMs: number): void;
   finishClock?(enabled: boolean): void;
+  activityFinishClock?(enabled: boolean, purpose: 'running'|'cycling'): void;
   addListener?(event: 'finishClock', listener: () => void): { remove(): void };
   notifyBatch?(payload: string): Promise<void> | void;
   voiceLog?(limit: number): Promise<string>;

@@ -9,10 +9,14 @@ function native() {
   return require('../../modules/run-announcer').default as typeof import('../../modules/run-announcer').default;
 }
 /** Optional diagnostic observer. Never returns data to the RUN model or speech. */
-export const SensorDiagnostics = {
-  available: () => Platform.OS === 'android' && Application.applicationId === 'app.runjourney.mobile.test',
-  control(action: string, value = '') { try { return native()?.sensorControl?.(action, value) ?? false; } catch { return false; } },
-  begin(runId: string) { this.runId = runId; this.control('gpsStatus', DetectorJournal.status); this.control('begin', runId); },
+export function createSensorDiagnostics(dependencies:{native:typeof native;journal:typeof DetectorJournal;available:()=>boolean}={
+ native,journal:DetectorJournal,available:()=>Platform.OS==='android'&&Application.applicationId==='app.runjourney.mobile.test',
+}){
+const {native:readNative,journal,available}=dependencies;
+const SensorDiagnostics = {
+  available,
+  control(action: string, value = '') { try { return available()&&readNative()?.sensorControl?.(action, value) || false; } catch { return false; } },
+  begin(runId: string) { this.runId = runId; this.control('gpsStatus', journal.status); this.control('begin', runId); },
   async requestAlerts() {
     if (!this.available()) return false;
     try {
@@ -20,14 +24,15 @@ export const SensorDiagnostics = {
         title: 'Test診断の警告通知', message: '画面OFF中も診断の停止を確認するための通知です。既存の音声案内には追加しません。', buttonPositive: '続ける', buttonNegative: 'キャンセル',
       });
       this.lastAlertsCheck = 0;
-      return native()?.sensorNotificationsAllowed?.() === true;
+      return readNative()?.sensorNotificationsAllowed?.() === true;
     } catch { return false; }
   },
   lastAlertsCheck: 0,
   alertsAllowed: false,
   status() {
     try {
-      const bridge = native(); if (!bridge) return null;
+      if(!available())return null;
+      const bridge = readNative(); if (!bridge) return null;
       if (!bridge.sensorStats || !bridge.markerStats) throw Error('DIAGNOSTIC_API_UNAVAILABLE');
       if (Date.now() - this.lastAlertsCheck >= 5000) { this.lastAlertsCheck = Date.now(); this.alertsAllowed = bridge.sensorNotificationsAllowed?.() === true; }
       return { sensor: { ...JSON.parse(bridge.sensorStats?.() ?? '{}'), notificationsAllowed: this.alertsAllowed }, marker: JSON.parse(bridge.markerStats?.() ?? '{}') };
@@ -36,15 +41,16 @@ export const SensorDiagnostics = {
   end(runId: string) { this.control('endRun', runId); },
   gps(locations: ClockLocation[], receivedAt: number) {
     try {
-      const bridge = native(); if (!bridge) return;
-      if (this.lastGpsStatus !== DetectorJournal.status) {
-        this.lastGpsStatus = DetectorJournal.status; bridge.sensorControl?.('gpsStatus', DetectorJournal.status);
+      if(!available())return;
+      const bridge = readNative(); if (!bridge) return;
+      if (this.lastGpsStatus !== journal.status) {
+        this.lastGpsStatus = journal.status; bridge.sensorControl?.('gpsStatus', journal.status);
       }
-      if (this.runId && !['ARMED', 'RECORDING'].includes(DetectorJournal.status)) {
-        bridge.sensorControl?.(DetectorJournal.status === 'SEALED_PENDING_VERIFICATION' ? 'gpsEnded' : 'gpsFailed', this.runId); return;
+      if (this.runId && !['ARMED', 'RECORDING'].includes(journal.status)) {
+        bridge.sensorControl?.(journal.status === 'SEALED_PENDING_VERIFICATION' ? 'gpsEnded' : 'gpsFailed', this.runId); return;
       }
       locations.forEach((p, ordinal) => bridge.sensorGps?.(JSON.stringify({
-        runId: this.runId, gpsCaptureId: DetectorJournal.captureId ?? null, ordinal, epochMs: p.timestamp, jsReceivedWallMs: receivedAt,
+        runId: this.runId, gpsCaptureId: journal.captureId ?? null, ordinal, epochMs: p.timestamp, jsReceivedWallMs: receivedAt,
         fixElapsedNs: p.diagnosticElapsedNanos ?? null, serializedElapsedNs: p.diagnosticSerializedNanos ?? null,
       })));
     } catch { /* An optional diagnostic must never reject normal GPS. */ }
@@ -52,3 +58,6 @@ export const SensorDiagnostics = {
   runId: '',
   lastGpsStatus: '',
 };
+return SensorDiagnostics;
+}
+export const SensorDiagnostics=createSensorDiagnostics();

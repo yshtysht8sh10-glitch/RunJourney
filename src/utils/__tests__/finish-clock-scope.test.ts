@@ -20,3 +20,14 @@ test('inactive Running stop cannot disable a scoped active clock',async()=>{
  expect(()=>FinishClock.start(async()=>{})).toThrow('別用途');
  await jest.advanceTimersByTimeAsync(1000);expect(pulse).toHaveBeenCalledTimes(1);cycle.stop();
 });
+
+
+test('new Native clock receives the fixed purpose while old binaries retain their fallback',()=>{
+ jest.useFakeTimers();native.activityFinishClock=jest.fn();
+ try {
+  const cycle=createFinishClock(true);cycle.start(async()=>{});FinishClock.stop();cycle.stop();
+  FinishClock.start(async()=>{});FinishClock.stop();
+  expect(jest.mocked(native.activityFinishClock).mock.calls).toEqual([[true,'cycling'],[false,'cycling'],[false,'running'],[true,'running'],[false,'running']]);
+  expect(native.finishClock).not.toHaveBeenCalled();
+ }finally{delete native.activityFinishClock;}
+});

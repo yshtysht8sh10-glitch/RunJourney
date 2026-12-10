@@ -3,13 +3,13 @@ import { Pressable, ScrollView, StyleSheet, Text } from "react-native";
 import { router } from "expo-router";
 import {activityRoute,useActivityRuntime} from '@/components/activity-runtime';
 import { RunPage, RunSummary, StreamKind, STREAMS } from "../domain/pages";
-import { exportPagedRun } from "../services/paged-export";
 import { pagedLapAnalysis } from "../domain/paged-analysis";
 import { RunDetailSummary } from './run-detail-summary';
 import { RouteMapEntry } from './route-map-entry';
 import PaceWorkoutReport from './pace-workout-report';
 export default function NativeRunPages({ summary }: { summary: RunSummary }) {
-  const {repository:RunRepository,profile,kind}=useActivityRuntime();
+  const {repository:RunRepository,profile,kind,transfer}=useActivityRuntime();
+  const {exportPagedRun}=transfer;
   const [page, setPage] = useState<RunPage | null>(null),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState(""), [analysis, setAnalysis] = useState('');
@@ -83,7 +83,7 @@ export default function NativeRunPages({ summary }: { summary: RunSummary }) {
           </Text>
         </>
       )}
-      {button(
+      {transfer.available&&button(
         "分割NDJSONをExport（GPS座標を含む）",
         () => void work(() => exportPagedRun(summary.id)),
       )}

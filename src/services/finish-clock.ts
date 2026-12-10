@@ -30,7 +30,8 @@ const FinishClock = {
         if(previewMs){
           if(!native.previewFinishClock)throw Error('画面OFF試聴には更新済みTest APKが必要です');
           native.previewFinishClock(previewMs);
-        }else native.finishClock?.(true);
+        }else if(native.activityFinishClock)native.activityFinishClock(true,scoped?'cycling':'running');
+        else native.finishClock?.(true);
       } catch (error) { if(previewMs){this.stop();throw error;} console.warn('Native finish clock unavailable', error); }
     }
   },
@@ -42,7 +43,9 @@ const FinishClock = {
     if (Platform.OS === 'android') {
       try {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
-        require('../../modules/run-announcer').default.finishClock?.(false);
+        const native=require('../../modules/run-announcer').default as typeof import('../../modules/run-announcer').default;
+        if(native.activityFinishClock)native.activityFinishClock(false,scoped?'cycling':'running');
+        else native.finishClock?.(false);
       } catch { /* Old binaries can still use the shared clock. */ }
     }
   },

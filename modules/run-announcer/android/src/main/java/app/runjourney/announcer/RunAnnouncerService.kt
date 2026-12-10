@@ -45,6 +45,7 @@ class RunAnnouncerService : Service(), TextToSpeech.OnInitListener {
   private var speaking = false
   private var lastSpeechAt = 0L
   private var pendingWorkout: Pair<String, Long>? = null
+  private var pendingWorkoutGeneration: Long? = null
   private val messages = mutableListOf<JSONObject>()
   private var currentNotice: JSONObject? = null
   private var lastPriority = 0
@@ -554,11 +555,21 @@ class RunAnnouncerService : Service(), TextToSpeech.OnInitListener {
     super.onCreate()
     // Only generated speech, never microphone PCM or backup files.
     try { cacheDir.listFiles { file -> file.isFile && file.name.startsWith("runjourney-tts-") }?.forEach { it.delete() } } catch (_: Exception) { }
-    stopRunning = { handler.post {
-      preferences.edit().putBoolean("running", false).putBoolean("workoutAllowed", false).apply()
-      receiveBatch(JSONObject().put("runId", batchRunId).put("ended", true).put("muted", true).put("cancelCandidate", true)
-        .put("notices", JSONArray()).toString())
-    }; Unit }
+    stopRunning = {
+      val ticket = LegacyMeasurementControl.ticket(this)
+      if (ticket != null) handler.post {
+        LegacyMeasurementControl.run(this, Unit, ticket) { state ->
+          // The last Cycling outro can still be queued after its owner finishes.
+          if (!batchRunId.startsWith("cycling:")) {
+            val id = state.optJSONObject("binding")?.optString("sessionId") ?: batchRunId
+            preferences.edit().putBoolean("running", false).putBoolean("workoutAllowed", false).apply()
+            receiveBatch(JSONObject().put("runId", id).put("ended", true).put("muted", true).put("cancelCandidate", true)
+              .put("notices", JSONArray()).toString())
+          }
+        }
+      }
+      Unit
+    }
     lastSpeechAt = debugPrefs.getLong("lastSpeechAt", 0)
     lastPriority = debugPrefs.getInt("lastPriority", 0)
     val channel = NotificationChannel(CHANNEL, "ランニング音声通知", NotificationManager.IMPORTANCE_LOW)
@@ -566,7 +577,20 @@ class RunAnnouncerService : Service(), TextToSpeech.OnInitListener {
     tts = TextToSpeech(this, this)
   }
 
+  private var acceptedControlStart = false
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    if (intent?.action == ACTION_BATCH && !intent.hasExtra(LegacyMeasurementControl.GENERATION)) return onAcceptedStartCommand(intent, flags, startId)
+    var admitted = false
+    val result = LegacyMeasurementControl.run(this, START_NOT_STICKY, LegacyMeasurementControl.expected(intent)) {
+      admitted = true; onAcceptedStartCommand(intent, flags, startId)
+    }
+    // A newly-created, rejected foreground service must not hit Android's
+    // foreground deadline. Never stop an existing other-purpose service.
+    if (!admitted && !acceptedControlStart) stopSelf()
+    return result
+  }
+  private fun onAcceptedStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    acceptedControlStart = true
     val feedback = intent?.action == ACTION_DIAGNOSTIC_FEEDBACK
     if (feedback && packageName != "app.runjourney.mobile.test") { stopSelf(); return START_NOT_STICKY }
     val batch = intent?.action == ACTION_BATCH
@@ -610,11 +634,12 @@ class RunAnnouncerService : Service(), TextToSpeech.OnInitListener {
       val message = intent?.getStringExtra("message") ?: ""
       if (workout) {
         pendingWorkout = message to (intent?.getLongExtra("expiresAt", 0) ?: 0)
+        pendingWorkoutGeneration = LegacyMeasurementControl.ticket(this)
         if (ready) deliverWorkout()
       } else {
         // Stops/transitions and periodic laps take priority over guidance.
         pendingWorkout = null
-        if (ready) speak(message) else pendingTests.add(message)
+        if (ready) speak(message) else pendingTests.add(message to LegacyMeasurementControl.ticket(this))
       }
       if (!preferences.getBoolean("running", false)) return START_NOT_STICKY
     }
@@ -628,7 +653,7 @@ class RunAnnouncerService : Service(), TextToSpeech.OnInitListener {
     initFailed = !ready
     if (ready) {
       tts?.language = Locale.JAPANESE
-      pendingTests.forEach { speak(it) }
+      pendingTests.forEach { (message, generation) -> LegacyMeasurementControl.run(this, Unit, generation) { speak(message) } }
       pendingTests.clear()
       deliverWorkout()
       speakNext()
@@ -678,6 +703,9 @@ class RunAnnouncerService : Service(), TextToSpeech.OnInitListener {
   }
 
   private fun deliverWorkout() {
+    LegacyMeasurementControl.run(this, Unit, pendingWorkoutGeneration) { deliverAcceptedWorkout() }
+  }
+  private fun deliverAcceptedWorkout() {
     val pending = pendingWorkout ?: return
     pendingWorkout = null
     val now = System.currentTimeMillis()
@@ -978,7 +1006,7 @@ class RunAnnouncerService : Service(), TextToSpeech.OnInitListener {
     focusRequest = null
   }
 
-  private val pendingTests = mutableListOf<String>()
+  private val pendingTests = mutableListOf<Pair<String, Long?>>()
 
   private fun finishTest() {
     if(cuePreviewUntil>System.currentTimeMillis())return

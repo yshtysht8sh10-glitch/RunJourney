@@ -59,7 +59,19 @@ class NoiseMonitorService : Service() {
   @Volatile private var runId = ""
   private val expiry = Runnable { stopSelf() }
   override fun onBind(intent: Intent?): IBinder? = null
+  private var acceptedControlStart = false
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    var admitted = false
+    val result = LegacyMeasurementControl.forPurpose(this, "running", START_NOT_STICKY, LegacyMeasurementControl.expected(intent)) {
+      admitted = true; onAcceptedStartCommand(intent, flags, startId)
+    }
+    // A newly-created, rejected foreground service must not hit Android's
+    // foreground deadline. Never stop an existing other-purpose service.
+    if (!admitted && !acceptedControlStart) stopSelf()
+    return result
+  }
+  private fun onAcceptedStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    acceptedControlStart = true
     if (intent?.action == "STOP") {
       getSharedPreferences(RunAnnouncerService.PREFS, 0).edit().putBoolean("noiseUserStopped", true).apply()
       stopSelf(); return START_NOT_STICKY

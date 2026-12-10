@@ -1,3 +1,5 @@
+import * as environment from '@/components/activity-environment';
+import {RUNNING_UI_RUNTIME} from '@/components/activity-runtime';
 /// <reference types="node" />
 import {DatabaseSync} from 'node:sqlite';
 import {createElement,type ComponentType} from 'react';
@@ -11,6 +13,11 @@ import Settings from '@/screens/running/settings';
 import Measure from '@/screens/running/index';
 import Detail from '@/screens/running/run-detail';
 import MapScreen from '@/screens/running/run-map';
+import DataTransfer from '@/screens/running/data-transfer';
+import CloudSync from '@/screens/running/cloud-sync';
+import Diagnostics from '@/screens/running/diagnostics';
+import SensorScreen from '@/screens/running/sensor-diagnostics';
+import MarkerScreen from '@/screens/running/marker-poc';
 import {StopButton} from '@/components/stop-button';
 import {SqliteStore,type SqlConnection} from '@/repositories/sqlite-store';
 import {CYCLING_PROFILE} from '@/domain/measurement-profile';
@@ -25,6 +32,8 @@ jest.mock('expo-router',()=>({router:{push:jest.fn(),replace:jest.fn()},useLocal
  useFocusEffect:(fn:()=>void)=>jest.requireActual('react').useEffect(fn,[fn])}));
 jest.mock('@/components/build-info',()=>({BuildInfo:()=>null}));
 jest.mock('react-native-webview',()=>({WebView:'WebView'}));
+jest.mock('expo-clipboard',()=>({setStringAsync:jest.fn()}));
+jest.mock('firebase/auth',()=>({createUserWithEmailAndPassword:jest.fn(),signInWithEmailAndPassword:jest.fn(),signOut:jest.fn()}));
 let db:DatabaseSync,running:SqliteStore,before:string,tree:ReactTestRenderer|undefined,failSettings=false;
 const start=1800100000000;
 const draft=():CyclingDraft=>({id:'same-id',startedAt:new Date(start).toISOString(),createdAt:'',updatedAt:'',distanceMeters:100,
@@ -107,7 +116,26 @@ test('Cycling map preference read failure is not reported as OFF',async()=>{
  await mount(Detail);const text=JSON.stringify(tree!.toJSON());expect(text).toContain('地図設定を確認できません');expect(text).not.toContain('設定でOFF');
 });
 
+test.each([DataTransfer,CloudSync,Diagnostics,SensorScreen,MarkerScreen])('unpublished Cycling auxiliary screen refuses access before using Running ports',async screen=>{
+ const read=jest.spyOn(RunService,'getActiveRun');const original=JSON.stringify(await mockStore.snapshot());
+ await mount(screen);expect(JSON.stringify(tree!.toJSON())).toContain('未接続');expect(read).not.toHaveBeenCalled();expect(JSON.stringify(await mockStore.snapshot())).toBe(original);
+});
+
 test('route mapping preserves legacy Running relative links and never crosses into Running from Cycling',()=>{
  expect(activityRoute('running','history-group-detail',{id:'x'})).toEqual({pathname:'./history-group-detail',params:{id:'x'}});
  expect(activityRoute('cycling','run-map',{id:'x'})).toEqual({pathname:'/cycling/map',params:{id:'x'}});
+});
+
+
+test('Running diagnostic resource screens explain the other-purpose restriction before reading ports',async()=>{
+ const spy=jest.spyOn(environment,'useActivityResourceBlocked').mockReturnValue(true);
+ const runtime={...RUNNING_UI_RUNTIME,diagnostics:{...RUNNING_UI_RUNTIME.diagnostics!,native:jest.fn(()=>{throw Error('must not read resources');})}};
+ try {
+  for(const screen of [Diagnostics,SensorScreen,MarkerScreen]) {
+   await mount(screen,runtime);
+   expect(JSON.stringify(tree!.toJSON())).toContain('別用途の計測中');
+   expect(runtime.diagnostics.native).not.toHaveBeenCalled();
+   await act(async()=>{tree!.unmount();});
+  }
+ }finally{spy.mockRestore();}
 });

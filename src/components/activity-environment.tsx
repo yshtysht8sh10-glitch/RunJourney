@@ -5,6 +5,11 @@ import { MeasurementOwnership, type MeasurementBinding } from '@/services/measur
 import { MeasurementSessions } from '@/services/measurement-sessions';
 type Environment = { settings: TopSettings; owner: MeasurementBinding | null; refresh: () => Promise<void> };
 const Context = createContext<Environment | null>(null);
+/** UI explanation only. Native purpose/generation fences remain authoritative. */
+export function useActivityResourceBlocked(kind: 'running'|'cycling') {
+  const environment = useContext(Context);
+  return !!environment?.owner && environment.owner.purpose !== kind;
+}
 export function useActivityEnvironment() {
   const value = useContext(Context); if (!value) throw Error('計測の起動確認が完了していません'); return value;
 }

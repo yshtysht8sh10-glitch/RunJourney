@@ -1,3 +1,4 @@
+import {useActivityResourceBlocked} from '@/components/activity-environment';
 import { useCallback, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
 import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
@@ -19,6 +20,7 @@ import { RouteMapSettingsPanel } from '@/components/route-map-settings';
 
 export default function SettingsScreen() {
   const runtime=useActivityRuntime(),{runSettings:RunSettings,service:RunService,voicePreferences:VoiceAnnouncement}=runtime;
+  const resourceBlocked=useActivityResourceBlocked(runtime.kind);
   const [features, setFeatures] = useState(DEFAULT_RUN_FEATURES);
   const [enabled, setEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -62,11 +64,11 @@ export default function SettingsScreen() {
   };
 
   return <View style={styles.background}><SafeAreaView style={styles.container}><ScrollView>
-    {runtime.ui.advancedSettings&&<Pressable onPress={() => requestPaceLeave(() => router.push(activityRoute(runtime.kind,'cloud-sync')))} accessibilityRole="button"><Text style={{ color: '#A4D8B5', paddingVertical: 16 }}>Cloud Sync（本番Firebase・手動同期）</Text></Pressable>}
+    {runtime.ui.advancedSettings&&runtime.sync.available&&<Pressable onPress={() => requestPaceLeave(() => router.push(activityRoute(runtime.kind,'cloud-sync')))} accessibilityRole="button"><Text style={{ color: '#A4D8B5', paddingVertical: 16 }}>Cloud Sync（本番Firebase・手動同期）</Text></Pressable>}
     <Text style={styles.title}>{runtime.kind==='cycling'?'サイクリング設定':'設定'}</Text>
     {runtime.ui.advancedSettings&&<><PaceWorkoutSettings /><HistoryDisplaySettingsPanel /></>}
     <RouteMapSettingsPanel />
-    {runtime.ui.advancedSettings&&<Pressable accessibilityRole="button" onPress={() => requestPaceLeave(() => router.push(activityRoute(runtime.kind,'data-transfer')))} style={styles.testButton}><Text style={styles.label}>データ / Export・Import</Text></Pressable>}
+    {runtime.ui.advancedSettings&&runtime.transfer.available&&<Pressable accessibilityRole="button" onPress={() => requestPaceLeave(() => router.push(activityRoute(runtime.kind,'data-transfer')))} style={styles.testButton}><Text style={styles.label}>データ / Export・Import</Text></Pressable>}
     <Text style={styles.section}>走行中の機能（次のSTARTから適用）</Text>
     <View style={styles.row}><View style={styles.copy}><Text style={styles.label}>自動停止（Auto Stop）</Text><Text style={styles.detail}>信号待ちなどで停止すると、走行時計を自動的に停止します。走り出すと自動的に再開します。</Text></View><Switch value={features.autoStop} disabled={busy} onValueChange={value => changeFeature('autoStop', value)} /></View>
     {runtime.ui.advancedSettings&&<View style={styles.row}><View style={styles.copy}><Text style={styles.label}>休憩（Break）</Text><Text style={styles.detail}>走行中に休憩ボタンを表示します。自分の意思で休憩を開始・終了できます。</Text></View><Switch value={features.break} disabled={busy} onValueChange={value => changeFeature('break', value)} /></View>}
@@ -86,10 +88,11 @@ export default function SettingsScreen() {
         <Text style={[styles.label, styles.copy]}>{labels[key]}</Text>
         <Switch value={items[key]} onValueChange={() => toggleItem(key)} />
       </View>)}
-    <Pressable accessibilityRole="button" onPress={() => VoiceAnnouncement.test().catch((error) => Alert.alert('音声テストに失敗しました', String(error)))} style={styles.testButton}>
+    {resourceBlocked && <Text style={{color:'#A6A7A9'}}>別用途の計測中は試聴を停止しています。設定はこの種目の次回用に保持します。</Text>}
+    <Pressable accessibilityRole="button" disabled={resourceBlocked} onPress={() => VoiceAnnouncement.test().catch((error) => Alert.alert('音声テストに失敗しました', String(error)))} style={styles.testButton}>
       <Text style={styles.label}>音声通知をテスト</Text>
     </Pressable>
-    {isStandaloneTest() && <Pressable accessibilityRole="button" onPress={() => requestPaceLeave(() => router.push(activityRoute(runtime.kind,'diagnostics')))} style={styles.testButton}><Text style={styles.label}>Auto Stop Diagnostics（Test）</Text></Pressable>}</>}
+    {isStandaloneTest()&&runtime.ui.diagnostics && <Pressable accessibilityRole="button" onPress={() => requestPaceLeave(() => router.push(activityRoute(runtime.kind,'diagnostics')))} style={styles.testButton}><Text style={styles.label}>Auto Stop Diagnostics（Test）</Text></Pressable>}</>}
   </ScrollView></SafeAreaView></View>;
 }
 

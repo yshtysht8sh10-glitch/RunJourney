@@ -1,22 +1,25 @@
 import { useCallback, useState } from 'react';
 import { useFocusEffect, router } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { SensorDiagnostics } from '@/services/sensor-diagnostics';
-import { DetectorJournal } from '@/services/detector-journal';
+import {useActivityDiagnostics,useActivityRuntime,activityRoute} from '@/components/activity-runtime';
+
 
 type Sensor = { restoredSummary?: boolean; notificationsAllowed?: boolean; state?: string; displayState?: string; warning?: string; endReason?: string; auditFailure?: string;
   accel?: { count?: number; actualHz?: number }; gyro?: { count?: number; actualHz?: number };
   accelLastReceivedAgoMs?: number; gyroLastReceivedAgoMs?: number };
 type Marker = { state?: string; accepting?: boolean; count?: number; received?: number; rejected?: number; lastResult?: string; acceptanceReason?: string };
 export function TestDiagnosticStatus(props: { compact?: boolean }) {
-  return SensorDiagnostics.available() ? <ActiveDiagnosticStatus {...props} /> : null;
+  const ports=useActivityRuntime().diagnostics;
+  return ports?.sensor.available() ? <ActiveDiagnosticStatus {...props} /> : null;
 }
 function ActiveDiagnosticStatus({ compact = false }: { compact?: boolean }) {
+  const {sensor:SensorDiagnostics,journal:DetectorJournal}=useActivityDiagnostics();
+  const {kind}=useActivityRuntime();
   const [data, setData] = useState<{ sensor: Sensor; marker: Marker } | null>(null);
   useFocusEffect(useCallback(() => {
     const read = () => { const next = SensorDiagnostics.status(); if (next) setData(next); };
     read(); const timer = setInterval(read, 1000); return () => clearInterval(timer);
-  }, []));
+  }, [SensorDiagnostics]));
   if (!data) return null;
   const { sensor: s, marker: m } = data;
   if (compact && !s.warning && !s.auditFailure && s.state === 'OFF' && (!m.state || m.state === 'OFF')) return null;
@@ -33,7 +36,7 @@ function ActiveDiagnosticStatus({ compact = false }: { compact?: boolean }) {
     {(!compact || !s.notificationsAllowed) && <Text style={s.notificationsAllowed ? styles.text : styles.warning}>警告通知：{s.notificationsAllowed ? 'ON（無音）' : 'OFF（画面内警告のみ）'}</Text>}
     {!!s.warning && <Text accessibilityRole="alert" style={styles.warning}>{s.warning}</Text>}
     {!!s.auditFailure && <Text accessibilityRole="alert" style={styles.warning}>診断ログの保存失敗：{s.auditFailure}。検証成功とは扱えません。</Text>}
-    {compact && <Pressable accessibilityRole="button" onPress={() => router.push('/sensor-diagnostics')}><Text style={styles.link}>採取状態の詳細を開く</Text></Pressable>}
+    {compact && <Pressable accessibilityRole="button" onPress={() => router.push(activityRoute(kind,'sensor-diagnostics'))}><Text style={styles.link}>採取状態の詳細を開く</Text></Pressable>}
   </View>;
 }
 const styles = StyleSheet.create({ box: { padding: 10, backgroundColor: '#23333b', gap: 4, width: '100%' },

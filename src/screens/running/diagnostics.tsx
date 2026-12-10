@@ -1,25 +1,30 @@
+import {useActivityResourceBlocked} from '@/components/activity-environment';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import Constants from 'expo-constants';
 import { Alert, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { RunRepository } from '@/repositories/run-repository';
-import { RunSettings } from '@/repositories/run-settings';
+import {activityRoute,useActivityRuntime,useActivityDiagnostics} from '@/components/activity-runtime';
 import { ActiveRun } from '@/types/run';
 import { diagnosticReport, latestDiagnosticRun } from '@/utils/auto-stop-diagnostics';
 import { isStandaloneTest } from '@/utils/build';
-import { exportVoiceLog } from '@/services/run-export';
 import { verifyVoiceLog } from '@/domain/voice-log';
-import { VoiceAnnouncement } from '@/services/voice-announcement';
 import { summarizeStopLatency } from '@/domain/stop-latency';
 import { summarizeFieldRun } from '@/domain/field-summary';
-import { AdaptiveAudio } from '@/services/adaptive-audio';
-import { GoalCues } from '@/services/goal-cues';
 import { DetectorJournalControls, DetectorJournalDetails } from '@/components/detector-journal-controls';
 import { CompactVoiceDiagnostics } from '@/components/compact-voice-diagnostics';
 
 export default function Diagnostics() {
+  const runtime=useActivityRuntime();
+  const blocked=useActivityResourceBlocked(runtime.kind);
+  const ports=runtime.diagnostics;
+  if(blocked)return <SafeAreaView><Text>別用途の計測中は診断・試聴・マーカーを操作できません。記録は保持しています。</Text></SafeAreaView>;
+  return ports?<EnabledDiagnostics/>:<SafeAreaView><Text>この運動種別の診断は未接続です。元データは保持しています。</Text></SafeAreaView>;
+}
+function EnabledDiagnostics(){
+  const {repository:RunRepository,runSettings:RunSettings,transfer:{exportVoiceLog},kind}=useActivityRuntime();
+  const {voice:VoiceAnnouncement,audio:AdaptiveAudio,cues:GoalCues}=useActivityDiagnostics();
   const { id } = useLocalSearchParams<{ id?: string }>();
   const [run, setRun] = useState<ActiveRun | null>(null);
   const [settings, setSettings] = useState({ autoStop: false, break: false });
@@ -37,7 +42,7 @@ export default function Diagnostics() {
       setRun(id ? saved : latestDiagnosticRun(active, saved ? [saved] : []));
       setSettings(storedSettings); setError(await RunRepository.getStorageWarning() ?? '');
     } catch { setError('診断情報を読み込めませんでした'); }
-  }, [id]);
+  }, [id,RunRepository,RunSettings,VoiceAnnouncement]);
   useFocusEffect(useCallback(() => { void load(); }, [load]));
   const report = useMemo(() => run ? diagnosticReport(run, String(Constants.expoConfig?.extra?.buildGitHash ?? 'unknown')) : null, [run]);
   const payload = report ? JSON.stringify({ ...report, currentSettings: settings, voice: VoiceAnnouncement.diagnostics() }) : '';
@@ -62,9 +67,9 @@ export default function Diagnostics() {
   return <SafeAreaView style={styles.screen}>
     <View style={{paddingHorizontal:24,paddingTop:8,paddingBottom:12}}>
       <Text style={{color:'#FFFFFF',fontSize:22,fontWeight:'700',marginBottom:8}}>Auto Stop Diagnostics</Text>
-      {isStandaloneTest() && <Pressable style={styles.button} onPress={() => router.push('/sensor-diagnostics')}><Text style={styles.text}>加速度・ジャイロ診断（Test）</Text></Pressable>}
+      {isStandaloneTest() && <Pressable style={styles.button} onPress={() => router.push(activityRoute(kind,'sensor-diagnostics'))}><Text style={styles.text}>加速度・ジャイロ診断（Test）</Text></Pressable>}
       {isStandaloneTest() && <DetectorJournalControls buildGitHash={String(Constants.expoConfig?.extra?.buildGitHash ?? 'unknown')} />}
-      {isStandaloneTest() && <Pressable style={styles.button} onPress={() => router.push('/marker-poc')}><Text style={styles.text}>実停止マーカー（OpenComm2 Test PoC）</Text></Pressable>}
+      {isStandaloneTest() && <Pressable style={styles.button} onPress={() => router.push(activityRoute(kind,'marker-poc'))}><Text style={styles.text}>実停止マーカー（OpenComm2 Test PoC）</Text></Pressable>}
     </View>
     <ScrollView contentContainerStyle={styles.content}>
     <Pressable onPress={() => id ? router.replace({ pathname: '/run-detail', params: { id } }) : router.replace('/settings')} style={styles.button}><Text style={styles.text}>‹ 戻る</Text></Pressable>
