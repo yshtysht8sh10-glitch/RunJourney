@@ -155,13 +155,15 @@ class NoiseMonitorService : Service() {
       val builtIn = manager.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
       check(builtIn != null && record.setPreferredDevice(builtIn)) { "Phone microphone unavailable" }
       record.startRecording(); check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING)
-      NoiseState.captureToken=controlToken;NoiseState.running = true; NoiseState.status = "CALIBRATING"; NoiseState.audit(this, NoiseState.status, runId)
+      publishCapture(); NoiseState.audit(this, NoiseState.status, runId)
       var lastAudit = 0L
       while (capture) {
         val count = record.read(pcm, 0, pcm.size, AudioRecord.READ_BLOCKING)
         check(count > 0) { "Microphone read failed" }
         if (Build.VERSION.SDK_INT >= 29) check(record.activeRecordingConfiguration?.isClientSilenced != true) { "Microphone silenced by system" }
         val level = NoiseGain.dbfs(pcm, count); pcm.fill(0)
+        val accepted=synchronized(NoiseState) {
+          if(!capture || NoiseState.captureToken!=controlToken)false else {
         NoiseState.inputType = record.routedDevice?.type ?: 0
         val hold = NoiseState.playback && !NoiseState.externalOutput
         synchronized(NoiseState) { if (!hold) {
@@ -175,10 +177,17 @@ class NoiseMonitorService : Service() {
         NoiseState.dbfs = if (hold) NoiseState.dbfs else level
         NoiseState.baseline = policy.baselineDb; NoiseState.updatedAt = System.currentTimeMillis()
         NoiseState.status = if (hold) "SELF_AUDIO_HOLD" else if (policy.calibrated) "MONITORING" else "CALIBRATING"
+            true
+          }
+        }
+        if(!accepted)break
         if (NoiseState.updatedAt - lastAudit >= 5000) { NoiseState.audit(this, NoiseState.status, runId); lastAudit = NoiseState.updatedAt }
       }
     } catch (_: Exception) {
-      if (capture) { NoiseState.status = "MIC_UNAVAILABLE"; NoiseState.audit(this, NoiseState.status, runId) }
+      val failed=synchronized(NoiseState){
+        if(capture && (NoiseState.captureToken==controlToken || NoiseState.controlToken==controlToken)){NoiseState.status="MIC_UNAVAILABLE";true}else false
+      }
+      if(failed)NoiseState.audit(this,"MIC_UNAVAILABLE",runId)
     } finally {
       pcm.fill(0);capture=false;releaseResource()
       try { record?.stop() } catch (_: Exception) { }
@@ -186,6 +195,10 @@ class NoiseMonitorService : Service() {
       worker=null
       handler.post { if(NoiseState.controlToken==null || NoiseState.controlToken==controlToken)stopSelf() }
     }
+  }
+  private fun publishCapture() = synchronized(NoiseState) {
+    check(capture && NoiseState.controlToken==controlToken){"Microphone request cancelled"}
+    NoiseState.captureToken=controlToken;NoiseState.running=true;NoiseState.status="CALIBRATING"
   }
   private fun releaseResource() = synchronized(NoiseState) {
     if(NoiseState.captureToken==controlToken){NoiseState.captureToken=null;NoiseState.running=false;NoiseState.gain=1f}

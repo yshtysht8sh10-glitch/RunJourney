@@ -113,4 +113,17 @@ class ActivityNoiseControlTest {
   assertEquals(1,deferred.starts)
  }
 
+ @Test fun anOldPhysicalWorkerCannotPublishOrReleaseANewerCapture(){
+  idle();val controller=Robolectric.buildService(NoiseMonitorService::class.java).create();val service=controller.get()
+  fun field(name:String)=NoiseMonitorService::class.java.getDeclaredField(name).apply{isAccessible=true}
+  field("controlToken").set(service,"old-request");field("capture").setBoolean(service,true)
+  NoiseState.controlToken="new-request";NoiseState.captureToken="new-request";NoiseState.running=true;NoiseState.status="MONITORING"
+  try{
+   try{NoiseMonitorService::class.java.getDeclaredMethod("publishCapture").apply{isAccessible=true}.invoke(service);fail("old worker must not publish")}
+   catch(error:java.lang.reflect.InvocationTargetException){assertTrue(error.cause is IllegalStateException)}
+   NoiseMonitorService::class.java.getDeclaredMethod("releaseResource").apply{isAccessible=true}.invoke(service)
+   assertEquals("new-request",NoiseState.controlToken);assertEquals("new-request",NoiseState.captureToken);assertTrue(NoiseState.running)
+  }finally{controller.destroy();NoiseState.controlToken=null;NoiseState.captureToken=null;NoiseState.running=false}
+ }
+
 }
