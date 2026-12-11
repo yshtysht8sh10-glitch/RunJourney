@@ -15,7 +15,7 @@ const run=(id:string,start:number,end:number):RunRecord=>({id,startedAt:new Date
   points:[{latitude:35,longitude:139,timestamp:start,accuracy:3,speed:2},{latitude:35.001,longitude:139,timestamp:end,accuracy:3,speed:2}]});
 test('select, preview, group and ungroup preserve originals and do not purge old trash; history counts group once',async()=>{
   resetNative();await RunRepository.clearActiveRun();
-  await RunRepository.importRuns([run('a',0,100000),run('b',150000,200000),{...run('trash',0,100000),trashedAt:1}]);
+  await (await database()).importRuns([run('a',0,100000),run('b',150000,200000),{...run('trash',0,100000),trashedAt:1}]);
   const db=await database(),before=await db.snapshot();let tree!:ReactTestRenderer;
   await act(async()=>{tree=create(createElement(GroupScreen));});
   const selected=tree.root.findAll(n=>n.props.accessibilityRole==='checkbox'&&typeof n.props.onPress==='function').filter((n,i,a)=>!a.some(parent=>parent!==n&&parent.findAll(x=>x===n).length>0));
@@ -40,7 +40,7 @@ test('select, preview, group and ungroup preserve originals and do not purge old
 test('page boundary: a loaded later member keeps the older-started group visible and unique',async()=>{
   resetNative();await RunRepository.clearActiveRun();
   const originals=[run('old',0,100000),run('new',150000,200000),...Array.from({length:99},(_,i)=>run('later'+i,1000000+i*200000,1100000+i*200000))];
-  await RunRepository.importRuns(originals);await HistoryGroupsRepository.create(['old','new'],true);
+  await (await database()).importRuns(originals);await HistoryGroupsRepository.create(['old','new'],true);
   const db=await database(),before=await db.snapshot();let tree!:ReactTestRenderer;
   await act(async()=>{tree=create(createElement(History));});
   const rows=()=>tree.root.findByType(FlatList).props.data;
@@ -52,7 +52,7 @@ test('page boundary: a loaded later member keeps the older-started group visible
 });
 
 test('group and single RUN share row fields while estimates remain on details',async()=>{
- resetNative();await RunRepository.clearActiveRun();await RunRepository.importRuns([run('a',0,100000),run('b',150000,200000),run('single',1000000,1100000)]);await HistoryGroupsRepository.create(['a','b'],true);
+ resetNative();await RunRepository.clearActiveRun();await (await database()).importRuns([run('a',0,100000),run('b',150000,200000),run('single',1000000,1100000)]);await HistoryGroupsRepository.create(['a','b'],true);
  let tree!:ReactTestRenderer;await act(async()=>{tree=create(createElement(History));});
  const data=tree.root.findByType(FlatList).props.data;expect(data.map((r:{id:string})=>r.id)).toEqual(['single',expect.stringMatching(/^display:/)]);
  for(const testID of ['history-date','history-times','history-active-time','history-distance','history-speed'])expect(tree.root.findAllByProps({testID}).filter(n=>n.type===Text)).toHaveLength(2);

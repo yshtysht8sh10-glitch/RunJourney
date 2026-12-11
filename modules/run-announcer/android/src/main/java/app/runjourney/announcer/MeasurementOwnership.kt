@@ -23,7 +23,7 @@ class MeasurementOwnership(private val context: Context, private val ioCheck: (S
   private val directory = File(context.noBackupFilesDir, "measurement-ownership-v1")
   private val stateFile get() = File(directory, "owner.json")
 
-  private data class Maintenance(val moduleId: String, val token: String, val file: RandomAccessFile, val lock: java.nio.channels.FileLock)
+  private data class Maintenance(val moduleId: String, val token: String, val purpose: String, val file: RandomAccessFile, val lock: java.nio.channels.FileLock)
   companion object {
     private val monitor = Any()
     private val ensuredDirectories = mutableSetOf<String>()
@@ -46,6 +46,8 @@ class MeasurementOwnership(private val context: Context, private val ioCheck: (S
     val request = JSONObject(payload)
     val path = directory.absolutePath
     if (action == "begin") {
+      val purpose = request.getString("purpose")
+      check(purpose in listOf("running", "cycling")) { "OWNERSHIP_PURPOSE" }
       check(moduleId !in closedModules) { "OWNERSHIP_MODULE_CLOSED" }
       check(!maintenance.containsKey(path)) { "OWNERSHIP_MAINTENANCE_BUSY" }
       ensureDirectory()
@@ -56,7 +58,7 @@ class MeasurementOwnership(private val context: Context, private val ioCheck: (S
         val state = load()
         check(state.isNull("binding") && state.getJSONObject("leases").length() == 0) { "OWNERSHIP_BUSY" }
         val token = UUID.randomUUID().toString()
-        maintenance[path] = Maintenance(moduleId, token, file, lock)
+        maintenance[path] = Maintenance(moduleId, token, purpose, file, lock)
         JSONObject().put("token", token).toString()
       } catch (error: Exception) { lock.release(); file.close(); throw error }
     } else {
@@ -70,7 +72,7 @@ class MeasurementOwnership(private val context: Context, private val ioCheck: (S
       if (!request.isNull("draft")) {
         val draft = request.getJSONObject("draft")
         val next = state.getLong("generation") + 1
-        val binding = JSONObject().put("purpose", "cycling").put("databaseKey", "runjourney-cycling.sqlite")
+        val binding = JSONObject().put("purpose", held.purpose).put("databaseKey", if(held.purpose == "running") "runjourney.sqlite" else "runjourney-cycling.sqlite")
           .put("sessionId", draft.getString("id")).put("startedAt", draft.getDouble("startedAt"))
           .put("profileVersion", 1).put("generation", next)
           .put("status", if (draft.getBoolean("ended")) "STOPPING" else "ACTIVE")

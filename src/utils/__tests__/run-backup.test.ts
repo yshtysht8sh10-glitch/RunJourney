@@ -6,6 +6,9 @@ import { BACKUP_FORMAT, exportFilename, parseBackup, previewImport, serializeBac
 import { serializeAnalysis } from '@/utils/run-analysis-export';
 import { effectiveRun } from '@/utils/run-model';
 import { TRASH_RETENTION_MS } from '@/utils/run-trash';
+// SQL/lifecycle unit fixture only. Native restore exclusion is exercised by
+// restore-entry-isolation and MeasurementMaintenanceTest, not mocked as device acceptance.
+jest.mock('@/services/restore-maintenance',()=>({runningRestoreMaintenance:async(_store:unknown,operation:()=>Promise<unknown>)=>operation()}));
 const key = '@runjourney/runs/v1', activeKey = '@runjourney/active-run/v1', settingsKey = '@runjourney/run-features/v1';
 const run: RunRecord = { id: 'stable', startedAt: new Date(0).toISOString(), endedAt: new Date(610000).toISOString(), createdAt: '', updatedAt: '', distanceMeters: 5,
   points: Array.from({ length: 123 }, (_, i) => ({ latitude: 35 + i * .0001, longitude: 139, timestamp: i * 5000, accuracy: 5, altitude: -1, speed: 2 })),
