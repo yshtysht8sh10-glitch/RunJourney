@@ -79,6 +79,38 @@ class RunAnnouncerModule : Module() {
 
       }
     }
+    Function("activityJournalVersion") { 1 }
+    AsyncFunction("activityJournalOpen") { purpose:String ->
+      val context=requireNotNull(appContext.reactContext)
+      val store=DetectorJournalStorage.activity(purpose)
+      checkNotNull(LegacyMeasurementControl.forPurpose<String?>(context,purpose,null) { store.open(context) }) { "OTHER_MEASUREMENT" }
+    }
+    Function("activityJournalOffer") { purpose:String,captureId:String,payload:String ->
+      val context=requireNotNull(appContext.reactContext)
+      val store=DetectorJournalStorage.activity(purpose)
+      LegacyMeasurementControl.forPurpose(context,purpose,false) { state ->
+        val owner=state.optJSONObject("binding")
+        store.offerFor(captureId,payload,owner?.getString("sessionId"),owner?.getLong("generation"))
+      }
+    }
+    Function("activityJournalStop") { purpose:String,captureId:String ->
+      // Cleanup of an accepted capture must survive owner release/change. The
+      // immutable purpose plus capture token cannot stop another capture.
+      DetectorJournalStorage.activity(purpose).stopFor(captureId)
+    }
+    Function("activityJournalStats") { purpose:String -> DetectorJournalStorage.activity(purpose).stats(requireNotNull(appContext.reactContext)) }
+    AsyncFunction("activityJournalRead") { action:String,purpose:String,value:String,offset:Int ->
+      val context=requireNotNull(appContext.reactContext)
+      val store=DetectorJournalStorage.activity(purpose)
+      try { when(action) {
+        "list" -> store.list(context)
+        "read" -> store.read(context,value,offset)
+        "openReader" -> store.openReader(context,value)
+        "nextPage" -> store.nextPage(context,value)
+        "closeReader" -> { store.closeReader(context,value); "{}" }
+        else -> error("Diagnostic action")
+      } } catch(_:Exception) { throw IllegalStateException("Diagnostic journal unavailable") }
+    }
     AsyncFunction("detectorJournalOpen") {
       checkNotNull(LegacyMeasurementControl.run<String?>(requireNotNull(appContext.reactContext), null) { DetectorJournalStorage.open(requireNotNull(appContext.reactContext)) }) { "OTHER_MEASUREMENT" }
     }

@@ -20,6 +20,12 @@ type RunAnnouncer = {
   detectorJournalDeviceScreen?(): boolean;
   detectorJournalStats?(): string;
   detectorJournalDeviceClock?(): void;
+  activityJournalVersion?(): number;
+  activityJournalOpen?(purpose:'running'|'cycling'): Promise<string>;
+  activityJournalOffer?(purpose:'running'|'cycling',captureId:string,payload:string):boolean;
+  activityJournalStop?(purpose:'running'|'cycling',captureId:string):void;
+  activityJournalStats?(purpose:'running'|'cycling'):string;
+  activityJournalRead?(action:string,purpose:'running'|'cycling',value:string,offset:number):Promise<string>;
   detectorJournalOpen?(): Promise<string>;
   detectorJournalOffer?(payload: string): boolean;
   detectorJournalStop?(): void;

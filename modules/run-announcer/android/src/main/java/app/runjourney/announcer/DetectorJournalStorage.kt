@@ -63,6 +63,8 @@ internal object DetectorJournalStorage {
     reader?.close()
   }
 
+  private var bindingEstablished = false
+  private var boundOwner: Pair<String,Long>? = null
   private var active: Journal? = null
   private var lastJournal: Journal? = null
   private var failureCode=""
@@ -110,11 +112,27 @@ internal object DetectorJournalStorage {
       check(totalUsed(context) + 128 < totalLimit) { "Capacity" }
       Journal(root, UUID.randomUUID().toString(), key(), totalLimit = totalLimit, totalUsage = { totalUsed(context) })
     }
-    synchronized(lock) { active = journal;lastJournal=journal;failureCode=""; accepting = true; generation++
+    synchronized(lock) { active = journal;lastJournal=journal;bindingEstablished=false;boundOwner=null;failureCode=""; accepting = true; generation++
       acceptedCount=0;rejectedCount=0;maxPendingBytes=0;maxPendingCount=0;writeTimes.clear();queueTimes.clear() }
     journal.id
   }.get()
 
+  fun offerFor(captureId:String,payload:String,ownerId:String?=null,ownerGeneration:Long?=null):Boolean = synchronized(lock) {
+    if(active?.id != captureId) return@synchronized false
+    val incoming = ownerId?.let { it to requireNotNull(ownerGeneration) }
+    if(bindingEstablished && boundOwner != incoming) return@synchronized false
+    if(!bindingEstablished) {
+      val record=JSONObject(payload)
+      if(record.getInt("seq") != 0 || record.getString("kind") != "START") return@synchronized false
+      if(ownerId != null && record.getJSONObject("data").getJSONObject("run").getString("id") != ownerId) return@synchronized false
+    }
+    val accepted=offer(payload)
+    if(accepted && !bindingEstablished){bindingEstablished=true;boundOwner=incoming}
+    accepted
+  }
+  fun stopFor(captureId:String) = synchronized(lock) {
+    if(active?.id == captureId) stop()
+  }
   /** No disk/encryption/wait here. Capacity includes the record currently being written. */
   fun offer(payload: String): Boolean {
     val encoded = payload.toByteArray(Charsets.UTF_8)
