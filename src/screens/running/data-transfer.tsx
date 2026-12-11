@@ -46,7 +46,7 @@ function EnabledDataTransfer(){
   };
   return <SafeAreaView style={styles.screen}><ScrollView contentContainerStyle={styles.content}>
     <Pressable accessibilityRole="button" disabled={busy} onPress={() => router.back()} style={styles.button}><Text style={styles.text}>‹ 設定に戻る</Text></Pressable>
-    <Text style={styles.title}>データ / Export・Import</Text>
+    <Text style={styles.title}>データ / Export・Import</Text>{kind==='cycling'&&<Text style={styles.note}>サイクリング専用です。ランニングの記録・設定は変更しません。</Text>}
     <Text style={styles.text}>Backup v1：走行履歴とごみ箱を保存します。設定・進行中の走行は対象外です。</Text>
     <Text style={styles.note}>バックアップには正確な位置情報（Raw GPS）が含まれます。共有先や保存先に注意してください。</Text>
     <Pressable testID="backup-export" accessibilityRole="button" disabled={busy} style={styles.button} onPress={() => Alert.alert('位置情報を含むバックアップ', 'バックアップには位置情報が含まれます。共有時は注意してください。', [{ text: 'キャンセル', style: 'cancel' }, { text: 'Export', onPress: () => perform(exportBackup) }])}><Text style={styles.text}>Backup JSONをExport</Text></Pressable>

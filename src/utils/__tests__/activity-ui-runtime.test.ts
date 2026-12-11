@@ -122,7 +122,7 @@ test('Cycling map preference read failure is not reported as OFF',async()=>{
  await mount(Detail);const text=JSON.stringify(tree!.toJSON());expect(text).toContain('地図設定を確認できません');expect(text).not.toContain('設定でOFF');
 });
 
-test.each([DataTransfer,CloudSync,Diagnostics,SensorScreen,MarkerScreen])('unpublished Cycling auxiliary screen refuses access before using Running ports',async screen=>{
+test.each([CloudSync,Diagnostics,SensorScreen,MarkerScreen])('unpublished Cycling auxiliary screen refuses access before using Running ports',async screen=>{
  const read=jest.spyOn(RunService,'getActiveRun');const original=JSON.stringify(await mockStore.snapshot());
  await mount(screen);expect(JSON.stringify(tree!.toJSON())).toContain('未接続');expect(read).not.toHaveBeenCalled();expect(JSON.stringify(await mockStore.snapshot())).toBe(original);
 });
@@ -189,5 +189,12 @@ test('Cycling groups use the shared grouping implementation and keep original GP
  expect(view.memberIds).toHaveLength(2);
  await CYCLING_UI_RUNTIME.groups.remove(group.id);expect(await CYCLING_UI_RUNTIME.groups.get()).toHaveLength(0);
  expect(JSON.stringify((await mockStore.getRun('same-id'))!.points)).toBe(raw);
+ expect(JSON.stringify(await running.snapshot())).toBe(before);
+});
+
+test('Cycling backup screen is enabled with its own codec and makes the sport boundary visible',async()=>{
+ const wrong=jest.spyOn(RunService,'getActiveRun');await mount(DataTransfer);
+ expect(JSON.stringify(tree!.toJSON())).toContain('サイクリング専用');expect(wrong).not.toHaveBeenCalled();
+ expect(tree!.root.findByProps({testID:'backup-select'})).toBeDefined();
  expect(JSON.stringify(await running.snapshot())).toBe(before);
 });

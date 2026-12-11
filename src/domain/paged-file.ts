@@ -1,11 +1,14 @@
+import type {ActivityKind} from './measurement-profile';
 import { PagedRunSource, hashText } from "./pages";
 import { prepareManifest } from "../sync/paged-protocol";
 import { canonical } from "../utils/run-backup-canonical";
 // Consumer writes each line directly to a file/stream; never joins the Run.
 export async function* pagedFileLines(
   sources: AsyncIterable<PagedRunSource> | Iterable<PagedRunSource>,
+  kind:ActivityKind='running',
 ) {
-  yield canonical({ format: "runjourney-paged", schemaVersion: 2 }) + "\n";
+  if(kind!=='running'&&kind!=='cycling')throw Error('未対応の運動種別です');
+  yield canonical(kind==='running'?{ format: "runjourney-paged", schemaVersion: 2 }:{format:"runjourney-cycling-paged",schemaVersion:2,activity:"cycling"}) + "\n";
   for await (const source of sources) {
     const manifest = await prepareManifest(source);
     yield canonical({ type: "run", manifest }) + "\n";
