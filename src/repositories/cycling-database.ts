@@ -9,7 +9,7 @@ export function cyclingDatabase(): Promise<SqliteStore> {
   if (!opening) opening = assertStorageCompatible()
     .then(() => SQLite.openDatabaseAsync('runjourney-cycling.sqlite'))
     .then(async db => {
-      const store = new SqliteStore(db, CYCLING_PROFILE.distance);
+      const store = new SqliteStore(db, CYCLING_PROFILE.distance,CYCLING_PROFILE.pace);
       await store.initialize(); return store;
     }).catch(error => { opening = undefined; throw error; });
   return opening;

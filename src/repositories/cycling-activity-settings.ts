@@ -1,3 +1,4 @@
+import {CYCLING_PROFILE} from '@/domain/measurement-profile';
 import { cyclingDatabase } from './cycling-database';
 import { createSettingsStorage } from './storage';
 import { createRunSettings } from './run-settings';
@@ -34,7 +35,7 @@ export function createCyclingActivitySettings(open:()=>Promise<SqliteStore>) {
    });
   },
  };
- return {storage,run:createRunSettings(storage),clock:createClockSettings(storage),pace:createPaceSettings(storage),
+ return {storage,run:createRunSettings(storage),clock:createClockSettings(storage),pace:createPaceSettings(storage,undefined,CYCLING_PROFILE.pace),
   finish:createFinishSettings(storage),warning:createGoalWarningSettings(storage),cues:createGoalCueSettings(open)};
 }
 export const CyclingActivitySettings=createCyclingActivitySettings(cyclingDatabase);

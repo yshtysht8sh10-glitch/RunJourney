@@ -12,13 +12,12 @@ import { createGoalCues } from './goal-cues';
 import { createAdaptiveAudio } from './adaptive-audio';
 import { diagnosticLog } from './diagnostic-log';
 import { validateCyclingSettings } from '@/repositories/cycling-settings';
-import { VOICE_SETTING_KEY } from '@/repositories/activity-settings-keys';
+import {createVoiceSettings} from '@/repositories/voice-settings';
 
 export const CyclingAdaptiveAudio=createAdaptiveAudio(CyclingActivitySettings.storage,id=>activityVoiceId('cycling',id),true);
 type Context={runId:string;generation:number;voice:ReturnType<typeof createActivityVoice>;cues:ReturnType<typeof createGoalCues>;scope:ReturnType<typeof createActivityAnnouncer>;restored?:Promise<void>};
 const contexts=new Map<string,Context>();
-function createContext(run:ActiveRun|RunRecord,generation:number):Context {
- const runId=run.id,fixed=validateCyclingSettings((run as CyclingDraft).cyclingSettings);
+function createContext(runId:string,generation:number):Context {
  // Native code is only loaded when an Android session actually requests audio.
  // eslint-disable-next-line @typescript-eslint/no-require-imports
  const native=require('../../modules/run-announcer').default as typeof import('../../modules/run-announcer').default;
@@ -26,15 +25,14 @@ function createContext(run:ActiveRun|RunRecord,generation:number):Context {
  const report=(error:unknown)=>{if(context)context.restored=undefined;diagnosticLog('ACTIVITY_VOICE_BINDING',`${runId}:voice:${Date.now()}`,String(error),{runId,activity:'cycling',generation});};
  const scope=createActivityAnnouncer('cycling',native,()=>MeasurementOwnership.read(),report);
  const announcer=()=>scope.forRun(runId,generation),settings=CyclingActivitySettings;
- const runtimeStorage={...settings.storage,getItem:async(key:string)=>key===VOICE_SETTING_KEY?(fixed.voice?'on':'off'):settings.storage.getItem(key)};
  const cues=createGoalCues({repository:CyclingRepository.repository,settings:settings.cues,open:cyclingDatabase,policy:CYCLING_PROFILE.distance,announcer});
- const voice=createActivityVoice({repository:CyclingRepository.repository,storage:runtimeStorage,clockSettings:settings.clock,
+ const voice=createActivityVoice({repository:CyclingRepository.repository,storage:settings.storage,clockSettings:settings.clock,
   warningSettings:settings.warning,cueSettings:settings.cues,cues,audio:CyclingAdaptiveAudio,announcer,
-  distancePolicy:CYCLING_PROFILE.distance,defaultItems:{...DEFAULT_VOICE_ITEMS,speed:CYCLING_PROFILE.voice.defaultSpeed},speedBasis:CYCLING_PROFILE.voice.speedBasis});
+  distancePolicy:CYCLING_PROFILE.distance,pacePolicy:CYCLING_PROFILE.pace,defaultItems:{...DEFAULT_VOICE_ITEMS,speed:CYCLING_PROFILE.voice.defaultSpeed},speedBasis:CYCLING_PROFILE.voice.speedBasis});
  context={runId,generation,voice,cues,scope};return context;
 }
 async function contextFor(run:ActiveRun|RunRecord,terminal=false) {
- const runId=run.id;
+ const runId=run.id;validateCyclingSettings((run as CyclingDraft).cyclingSettings);
  const state=await MeasurementOwnership.read(),owner=state.binding;
  if(owner&&(owner.purpose!=='cycling'||owner.sessionId!==runId||owner.status!=='ACTIVE'&&!(terminal&&['STOPPING','FINISH_FAILED'].includes(owner.status))))throw Error('CYCLING_VOICE_BINDING');
  if(!owner&&!terminal)throw Error('CYCLING_VOICE_NO_OWNER');
@@ -42,7 +40,7 @@ async function contextFor(run:ActiveRun|RunRecord,terminal=false) {
  let context=contexts.get(key);
  if(!context){
   if(!owner)throw Error('CYCLING_VOICE_NO_TERMINAL_CONTEXT');
-  context=createContext(run,owner.generation);contexts.set(key,context);
+  context=createContext(runId,owner.generation);contexts.set(key,context);
   while(contexts.size>8)contexts.delete(contexts.keys().next().value!);
  }
  return context;
@@ -83,3 +81,15 @@ export const CyclingServiceVoice={
  finished: (run:RunRecord)=>CyclingVoice.finished(run),
 };
 export const CyclingGoalCues={update:(run:ActiveRun)=>serviceVoice(run,context=>context.cues.update(run))};
+
+
+const voicePreferences=createVoiceSettings(CyclingActivitySettings.storage,{...DEFAULT_VOICE_ITEMS,speed:CYCLING_PROFILE.voice.defaultSpeed});
+/** Same persistence/coordinator methods as Running; only the Native binding differs. */
+export const CyclingVoicePreferences={...voicePreferences,
+ async setEnabled(enabled:boolean,run:ActiveRun|null){
+  if(!run){await voicePreferences.saveEnabled(enabled);return;}
+  const context=await contextFor(run);
+  await context.voice.setEnabled(enabled,run);await context.scope.flush();
+ },
+ async test(){if((await MeasurementOwnership.read()).binding)throw Error('計測中は音声テストを開始できません');const context=createContext('preview-preferences-cycling',0);await context.voice.test();await context.scope.flush();},
+};

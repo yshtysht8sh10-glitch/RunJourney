@@ -16,7 +16,7 @@ function clock(seconds: number) {
   return `${Math.floor(total / 3600)}:${String(Math.floor(total / 60) % 60).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
 }
 export default function PaceWorkoutSettings() {
-  const {paceSettings:PaceSettingsRepository}=useActivityRuntime();
+  const {paceSettings:PaceSettingsRepository,profile}=useActivityRuntime();
   const [persisted, setPersisted] = useState(DEFAULT_PACE_SETTINGS);
   const [settings, setSettings] = useState(DEFAULT_PACE_SETTINGS);
   const [distance, setDistance] = useState('5');
@@ -44,7 +44,7 @@ export default function PaceWorkoutSettings() {
   const km = numeric(distance);
   const paceSeconds = basis === 'pace' ? canonicalPace : targetPaceSeconds(km, parseWorkoutClock(duration, true));
   const draft = { ...settings, distanceKm: km, paceSecPerKm: paceSeconds, toleranceSecPerKm: numeric(tolerance), voiceIntervalSec: numeric(frequency) };
-  const valid = validPaceSettings(draft);
+  const valid = validPaceSettings(draft,profile.pace);
   const changeDistance = (text: string) => {
     setDistance(text); setSaved(false);
     const nextKm = numeric(text);
@@ -84,6 +84,7 @@ export default function PaceWorkoutSettings() {
         const seconds = parseWorkoutClock(text);
         if (Number.isFinite(seconds * km)) setDuration(clock(seconds * km));
       })}
+      {profile.voice.defaultSpeed && <Text style={styles.note}>目標速度 {Number.isFinite(paceSeconds)&&paceSeconds>0?(3600/paceSeconds).toFixed(1):'—'} km/h（目標ペースから計算）</Text>}
       {input('目標時間（時:分:秒）', duration, text => {
         setBasis('time'); setDuration(text);
         const seconds = parseWorkoutClock(text, true);

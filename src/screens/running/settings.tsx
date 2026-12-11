@@ -74,7 +74,7 @@ export default function SettingsScreen() {
     {runtime.ui.advancedSettings&&<View style={styles.row}><View style={styles.copy}><Text style={styles.label}>休憩（Break）</Text><Text style={styles.detail}>走行中に休憩ボタンを表示します。自分の意思で休憩を開始・終了できます。</Text></View><Switch value={features.break} disabled={busy} onValueChange={value => changeFeature('break', value)} /></View>}
     <Pressable accessibilityRole="switch" accessibilityState={{ checked: enabled, disabled: busy }} onPress={() => change(!enabled)} style={styles.row}>
       <View style={styles.copy}><Text style={styles.label}>音声通知</Text>
-        <Text style={styles.detail}>{runtime.kind==='cycling'?'次のSTARTから、5分ごとに時間・距離・平均速度を読み上げます':'記録中、走行時間の5分ごとに時間と距離を読み上げます'}</Text></View>
+        <Text style={styles.detail}>{runtime.kind==='cycling'?'記録中、走行時間の5分ごとに時間・距離・平均速度を読み上げます':'記録中、走行時間の5分ごとに時間と距離を読み上げます'}</Text></View>
       <Switch value={enabled} disabled={busy} onValueChange={change} />
     </Pressable>
     {runtime.ui.advancedSettings&&<><CurrentTimeSettings />

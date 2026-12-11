@@ -2,7 +2,7 @@ import { ActiveRun } from '@/types/run';
 import { paceAnnouncementMessage, validPaceState } from './pace-workout';
 import { spokenDuration } from './voice-guidance';
 import { paceEvidence } from './pace-evidence';
-import type { DistancePolicy } from './measurement-profile';
+import type { DistancePolicy, PaceValidationPolicy } from './measurement-profile';
 
 /** Speech-only data: never written into the RUN/GPS persistence model. */
 export type PaceSchedule = { version: 1; runId: string; startedAt: number; intervalMs: number; enabled: boolean; configKey: string; targetSecPerKm: number };
@@ -24,9 +24,9 @@ export const PACE_BOUNDARY_MAX_GAP_MS = 10000;
 // its observation window/candidate can still revise the effective time model.
 export const PACE_BOUNDARY_SETTLE_MS = 15000;
 
-export function paceSchedule(run: ActiveRun): PaceSchedule | undefined {
+export function paceSchedule(run: ActiveRun,pacePolicy?: PaceValidationPolicy): PaceSchedule | undefined {
   const workout = run.paceWorkout;
-  if (!validPaceState(workout)) return undefined;
+  if (!validPaceState(workout,pacePolicy)) return undefined;
   const startedAt = Date.parse(run.startedAt);
   const intervalMs = workout.voiceIntervalSec * 1000;
   const targetSecPerKm = workout.workout.segments[0].targetPaceSecPerKm;
@@ -38,8 +38,8 @@ export function paceSchedule(run: ActiveRun): PaceSchedule | undefined {
 /** Produces deterministic, immutable interval values. Native must persist each
  * accepted snapshot before advancing acceptedThrough. No playback baseline is
  * used, so delayed/failed speech cannot move the next interval boundary. */
-export function pacePeriodicSnapshots(run: ActiveRun, now: number, cursor: PacePeriodicCursor, policy?: DistancePolicy): PacePeriodicSnapshot[] {
-  const schedule = paceSchedule(run);
+export function pacePeriodicSnapshots(run: ActiveRun, now: number, cursor: PacePeriodicCursor, policy?: DistancePolicy,pacePolicy?: PaceValidationPolicy): PacePeriodicSnapshot[] {
+  const schedule = paceSchedule(run,pacePolicy);
   if (!schedule?.enabled || !Number.isFinite(now) || !Number.isSafeInteger(cursor.acceptedThrough) || cursor.acceptedThrough < 0
     || !Number.isFinite(cursor.activeFromMs) || cursor.activeFromMs < schedule.startedAt) return [];
   const due = Math.floor((now - schedule.startedAt) / schedule.intervalMs);

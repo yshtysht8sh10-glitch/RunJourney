@@ -15,7 +15,7 @@ export function CurrentTimeSettings() {
   return <View style={{ gap: 12, paddingVertical: 20 }}>
     <Text style={{ color: '#F5F2EB', fontSize: 18 }}>現在時刻の定期音声案内</Text>
     <Switch accessibilityLabel="現在時刻の音声案内" disabled={busy} value={value.enabled} onValueChange={enabled => void save({ ...value, enabled })} />
-    <Text style={{ color: '#A6A7A9' }}>RUN開始からの経過時間基準。停止中・音声競合時は見送り、後追いしません。</Text>
+    <Text style={{ color: '#A6A7A9' }}>RUN開始からの経過時間基準。停止中・音声競合時は待機し、再生時の現在時刻を案内します。</Text>
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>{CLOCK_INTERVALS.map(minutes => <Pressable key={minutes} disabled={busy} accessibilityRole="radio" accessibilityState={{ checked: value.minutes === minutes }} onPress={() => void save({ ...value, minutes })} style={{ minHeight: 48, padding: 14, borderWidth: 1, borderColor: value.minutes === minutes ? '#E85D2A' : '#777' }}><Text style={{ color: '#F5F2EB' }}>{minutes}分</Text></Pressable>)}</View>
   </View>;
 }

@@ -61,8 +61,14 @@ class NoiseMonitorService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
   private var acceptedControlStart = false
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    // The private notification's user STOP is a device microphone safety action,
+    // not a Running settings command. It remains usable after a sport changes.
+    if (intent?.action == "STOP") {
+      getSharedPreferences(RunAnnouncerService.PREFS,0).edit().putBoolean("noiseUserStopped",true).apply()
+      stopSelf();return START_NOT_STICKY
+    }
     var admitted = false
-    val result = LegacyMeasurementControl.forPurpose(this, "running", START_NOT_STICKY, LegacyMeasurementControl.expected(intent)) {
+    val result = LegacyMeasurementControl.forPurpose(this, intent?.getStringExtra("activityNoisePurpose") ?: "running", START_NOT_STICKY, LegacyMeasurementControl.expected(intent)) {
       admitted = true; onAcceptedStartCommand(intent, flags, startId)
     }
     // A newly-created, rejected foreground service must not hit Android's

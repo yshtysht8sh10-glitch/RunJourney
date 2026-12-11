@@ -4,7 +4,7 @@ import {RUNNING_UI_RUNTIME} from '@/components/activity-runtime';
 import {DatabaseSync} from 'node:sqlite';
 import {createElement,type ComponentType} from 'react';
 import {act,create,type ReactTestRenderer} from 'react-test-renderer';
-import {Alert,FlatList,Switch} from 'react-native';
+import {Alert,FlatList,Switch,TextInput} from 'react-native';
 import {router} from 'expo-router';
 import {ActivityRuntimeProvider,activityRoute,type ActivityUiRuntime} from '@/components/activity-runtime';
 import {CYCLING_UI_RUNTIME} from '@/services/cycling-ui-runtime';
@@ -26,9 +26,10 @@ import {connection,resetNative} from '@/test/native-driver';
 import {RunService} from '@/services/run-service';
 import type {CyclingDraft} from '@/repositories/cycling-recorder';
 
+const mockNavigation={addListener:jest.fn(()=>()=>{}),canGoBack:()=>false,goBack:jest.fn(),dispatch:jest.fn()};
 let mockStore:SqliteStore;
 jest.mock('@/repositories/cycling-database',()=>({cyclingDatabase:async()=>mockStore}));
-jest.mock('expo-router',()=>({router:{push:jest.fn(),replace:jest.fn()},useLocalSearchParams:()=>({id:'same-id'}),
+jest.mock('expo-router',()=>({router:{push:jest.fn(),replace:jest.fn()},useLocalSearchParams:()=>({id:'same-id'}),useNavigation:()=>mockNavigation,
  useFocusEffect:(fn:()=>void)=>jest.requireActual('react').useEffect(fn,[fn])}));
 jest.mock('@/components/build-info',()=>({BuildInfo:()=>null}));
 jest.mock('react-native-webview',()=>({WebView:'WebView'}));
@@ -68,7 +69,7 @@ test('shared history reads Cycling only and same-ID row opens Cycling detail',as
 
 test('shared settings preserve old aggregate and unknown fields without Running writes',async()=>{
  await mockStore.setSetting(CYCLING_SETTINGS_KEY,JSON.stringify({...draft().cyclingSettings,opaque:'keep'}));
- await mount(Settings);const switches=()=>tree!.root.findAllByType(Switch);expect(switches()).toHaveLength(3);
+ await mount(Settings,{...CYCLING_UI_RUNTIME,ui:{...CYCLING_UI_RUNTIME.ui,advancedSettings:false}});const switches=()=>tree!.root.findAllByType(Switch);expect(switches()).toHaveLength(3);
  await act(async()=>{await switches()[0].props.onValueChange(true);});
  await act(async()=>{await switches()[1].props.onValueChange(true);});
  await act(async()=>{await switches()[2].props.onValueChange(false);});
@@ -84,7 +85,7 @@ test('shared measurement keeps Cycling speed and routes saved record to its own 
  await mount(Measure,value);expect(JSON.stringify(tree!.toJSON())).toContain('72.0');
  await act(async()=>{await tree!.root.findByType(StopButton).props.onStop();});
  expect(service.stopRun).toHaveBeenCalledTimes(1);expect(refresh).toHaveBeenCalled();
- expect(router.replace).toHaveBeenCalledWith({pathname:'/cycling/detail',params:{id:'same-id'}});
+ expect(router.replace).toHaveBeenCalledWith({pathname:'/cycling/run-summary',params:{id:'same-id'}});
 });
 
 test('shared detail reads the same-ID Cycling summary without publishing edit/export yet',async()=>{
@@ -94,9 +95,9 @@ test('shared detail reads the same-ID Cycling summary without publishing edit/ex
 
 test('failed Cycling map setting write preserves aggregate and reports failure',async()=>{
  const alert=jest.spyOn(Alert,'alert').mockImplementation(()=>{});await mount(Settings);failSettings=true;
- await act(async()=>{await tree!.root.findAllByType(Switch)[0].props.onValueChange(true);});
+ await act(async()=>{await tree!.root.findByProps({accessibilityLabel:'履歴の地図・軌跡を有効にする'}).props.onValueChange(true);});
  expect(await mockStore.getSetting(CYCLING_SETTINGS_KEY)).toBeNull();
- expect(tree!.root.findAllByType(Switch)[0].props.value).toBe(false);expect(alert).toHaveBeenCalled();
+ expect(tree!.root.findByProps({accessibilityLabel:'履歴の地図・軌跡を有効にする'}).props.value).toBe(false);expect(alert).toHaveBeenCalled();
 });
 
 test('shared Cycling map keeps old OFF gate and returns to Cycling detail',async()=>{
@@ -138,4 +139,19 @@ test('Running diagnostic resource screens explain the other-purpose restriction 
    await act(async()=>{tree!.unmount();});
   }
  }finally{spy.mockRestore();}
+});
+
+
+test('Cycling full shared settings expose pace/clock and persist a faster target only in the Cycling store',async()=>{
+ await mount(Settings);
+ const text=JSON.stringify(tree!.toJSON());expect(text).toContain('ペース走（次のSTARTから）');expect(text).toContain('現在時刻の定期音声案内');
+ await act(async()=>{tree!.root.findByProps({accessibilityLabel:'一定ペース走'}).props.onValueChange(true);});
+ const inputs=tree!.root.findAllByType(TextInput);
+ const pace=inputs.find(input=>input.props.value==='6:15')!;expect(pace).toBeDefined();
+ await act(async()=>{pace.props.onChangeText('1:30');});
+ const save=tree!.root.findByProps({accessibilityLabel:'ペース走設定を保存'});expect(save.props.disabled).toBe(false);
+ await act(async()=>{save.props.onPress();});
+ const settings=JSON.parse((await mockStore.getSetting('@runjourney/pace-workout/v1'))!);
+ expect(settings).toMatchObject({enabled:true,paceSecPerKm:90});expect(JSON.stringify(tree!.toJSON())).toContain('40.0');
+ expect(JSON.stringify(await running.snapshot())).toBe(before);
 });
