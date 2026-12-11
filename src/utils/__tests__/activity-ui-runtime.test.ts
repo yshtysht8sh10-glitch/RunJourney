@@ -1,3 +1,4 @@
+import TrashScreen from '@/screens/running/trash';
 import * as environment from '@/components/activity-environment';
 import {RUNNING_UI_RUNTIME} from '@/components/activity-runtime';
 /// <reference types="node" />
@@ -52,7 +53,10 @@ beforeEach(async()=>{
  const record={...draft(),endedAt:new Date(start+5000).toISOString()};
  await mockStore.saveDraft(record);await mockStore.complete(record);
  await running.setSetting('canary','running-settings');
- await running.saveDraft({...record,points:[],distanceMeters:0});await running.complete({...record,points:[],distanceMeters:0});
+ const runningRecord={...record,distanceMeters:20,points:record.points.map((point,index)=>({...point,latitude:36+index*20/111195,speed:4}))};
+ await running.saveDraft(runningRecord);await running.complete(runningRecord);
+ const oldTrash={...runningRecord,id:'running-expired-canary',trashedAt:start-8*86400000};await running.saveDraft(oldTrash);await running.complete(oldTrash);
+ await running.db.runAsync('UPDATE runs SET protected=1 WHERE id=?','same-id');
  before=JSON.stringify(await running.snapshot());
  jest.spyOn(Date,'now').mockReturnValue(start+5000);jest.clearAllMocks();
 });
@@ -64,7 +68,8 @@ test('shared history reads Cycling only and same-ID row opens Cycling detail',as
  expect(list.props.data[0].id).toBe('same-id');expect(wrong).not.toHaveBeenCalled();
  const row=list.props.renderItem({item:list.props.data[0]});act(()=>row.props.onPress());
  expect(router.push).toHaveBeenCalledWith({pathname:'/cycling/detail',params:{id:'same-id'}});
- expect(tree!.root.findAll(node=>node.props.testID==='open-trash')).toHaveLength(0);
+ expect(tree!.root.findAll(node=>node.props.testID==='open-trash').length).toBeGreaterThan(0);
+ act(()=>tree!.root.findByProps({testID:'open-trash'}).props.onPress());expect(router.push).toHaveBeenLastCalledWith('/cycling/trash');
 });
 
 test('shared settings preserve old aggregate and unknown fields without Running writes',async()=>{
@@ -88,9 +93,9 @@ test('shared measurement keeps Cycling speed and routes saved record to its own 
  expect(router.replace).toHaveBeenCalledWith({pathname:'/cycling/run-summary',params:{id:'same-id'}});
 });
 
-test('shared detail reads the same-ID Cycling summary without publishing edit/export yet',async()=>{
- await mount(Detail);const text=JSON.stringify(tree!.toJSON());expect(text).toContain('サイクリング詳細');
- expect(text).not.toContain('Analysis Markdown');expect(text).not.toContain('ごみ箱へ移動');
+test('shared detail publishes Cycling analysis/edit/trash while transfer remains unavailable',async()=>{
+ await mount(Detail);const text=JSON.stringify(tree!.toJSON());expect(text).toContain('走行分析');
+ expect(text).not.toContain('Analysis Markdown');expect(text).toContain('ごみ箱へ移動');
 });
 
 test('failed Cycling map setting write preserves aggregate and reports failure',async()=>{
@@ -153,5 +158,36 @@ test('Cycling full shared settings expose pace/clock and persist a faster target
  await act(async()=>{save.props.onPress();});
  const settings=JSON.parse((await mockStore.getSetting('@runjourney/pace-workout/v1'))!);
  expect(settings).toMatchObject({enabled:true,paceSecPerKm:90});expect(JSON.stringify(tree!.toJSON())).toContain('40.0');
+ expect(JSON.stringify(await running.snapshot())).toBe(before);
+});
+
+
+test.each(['restore','delete'] as const)('Cycling detail trash and %s use shared handlers and preserve Running GPS/protection/expired trash',async action=>{
+ const raw=JSON.stringify((await mockStore.getRun('same-id'))!.points),alert=jest.spyOn(Alert,'alert').mockImplementation(()=>{});
+ await mount(Detail);act(()=>tree!.root.findByProps({testID:'move-to-trash'}).props.onPress());
+ const buttons=alert.mock.calls.at(-1)![2]!;await act(async()=>{await buttons.find(button=>button.style==='destructive')!.onPress!();});
+ expect(await mockStore.getRun('same-id')).toMatchObject({trashedAt:start+5000});
+ expect(router.replace).toHaveBeenLastCalledWith('/cycling/history');
+ await act(async()=>{tree!.unmount();});await mount(TrashScreen);
+ const list=tree!.root.findByType(FlatList);expect(list.props.data).toHaveLength(1);
+ await act(async()=>{await tree!.root.findAllByProps({testID:action+'-same-id'}).find(node=>typeof node.props.onPress==='function')!.props.onPress();});
+ if(action==='delete')await act(async()=>{await alert.mock.calls.at(-1)![2]!.find(button=>button.style==='destructive')!.onPress!();});
+ if(action==='restore'){
+  expect(await mockStore.getRun('same-id')).not.toHaveProperty('trashedAt');
+  expect(JSON.stringify((await mockStore.getRun('same-id'))!.points)).toBe(raw);
+ }else expect(await mockStore.getRun('same-id')).toBeNull();
+ expect(JSON.stringify(await running.snapshot())).toBe(before);
+});
+
+test('Cycling groups use the shared grouping implementation and keep original GPS and Running settings untouched',async()=>{
+ const first=(await mockStore.getRun('same-id'))!,raw=JSON.stringify(first.points);
+ const second={...first,id:'cycling-second',startedAt:new Date(start+10000).toISOString(),endedAt:new Date(start+15000).toISOString(),points:first.points.map(p=>({...p,timestamp:p.timestamp+10000}))};
+ await mockStore.saveDraft(second);await mockStore.complete(second);
+ const group=await CYCLING_UI_RUNTIME.groups.create(['same-id','cycling-second']);
+ expect((await CYCLING_UI_RUNTIME.groups.get()).map(g=>g.id)).toContain(group.id);
+ const view=await CYCLING_UI_RUNTIME.groups.preview(group.memberIds,false);
+ expect(view.memberIds).toHaveLength(2);
+ await CYCLING_UI_RUNTIME.groups.remove(group.id);expect(await CYCLING_UI_RUNTIME.groups.get()).toHaveLength(0);
+ expect(JSON.stringify((await mockStore.getRun('same-id'))!.points)).toBe(raw);
  expect(JSON.stringify(await running.snapshot())).toBe(before);
 });

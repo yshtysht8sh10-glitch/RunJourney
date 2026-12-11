@@ -12,6 +12,10 @@ export default function CyclingLayout() {
     tabBarActiveTintColor: '#E85D2A', tabBarInactiveTintColor: '#BFC5CC' }}>
     <Tabs.Screen name="index" options={{ title: '計測' }} /><Tabs.Screen name="history" options={{ title: '履歴' }} />
     <Tabs.Screen name="settings" options={{ title: '設定' }} /><Tabs.Screen name="detail" options={{ href: null }} />
+    <Tabs.Screen name="history-groups" options={{href:null}}/>
+    <Tabs.Screen name="history-group-detail" options={{href:null}}/>
+    <Tabs.Screen name="run-recovery" options={{href:null}}/>
+    <Tabs.Screen name="trash" options={{href:null}}/>
     <Tabs.Screen name="map" options={{ href: null }} /><Tabs.Screen name="run-summary" options={{href:null}}/>
   </Tabs></ActivityRuntimeProvider>;
 }
