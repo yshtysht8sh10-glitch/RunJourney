@@ -33,7 +33,10 @@ function state(text: string): OwnershipState {
  * No JS-only mutex fallback: an old APK must fail closed instead of enabling a second sport.
  */
 export function createMeasurementOwnership(port: OwnershipPort) {
-  const command = async (action: string, value: unknown = {}) => port(action, JSON.stringify(value));
+  const command = async (action: string, value: unknown = {}) => {
+    try{return await port(action, JSON.stringify(value));}
+    catch(error){if(String(error).includes('OWNERSHIP_MAINTENANCE_BUSY'))throw Error('バックアップ復元中のため計測を開始できません。復元の完了後に再試行してください');throw error;}
+  };
   return {
     read: async () => state(await command('read')),
     async claim(purpose: MeasurementPurpose, sessionId: string, startedAt: number, adoptExisting = false) {

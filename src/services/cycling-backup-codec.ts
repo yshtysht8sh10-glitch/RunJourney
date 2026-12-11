@@ -1,7 +1,7 @@
 import type {ActivityBackupCodec} from './run-export';
 import {encodeBackup,decodeBackup,validateSnapshot} from '@/repositories/sqlite-backup';
 import {canonical,type SqlSnapshot} from '@/repositories/sqlite-store';
-import {validateCyclingSettings} from '@/repositories/cycling-settings';
+import {CYCLING_SETTINGS_KEY,validateCyclingSettings} from '@/repositories/cycling-settings';
 
 const FORMAT='runjourney-cycling-sqlite-backup';
 /** Separate outer format keeps old Running importers from accepting Cycling.
@@ -9,6 +9,8 @@ const FORMAT='runjourney-cycling-sqlite-backup';
  * SHA-256 detects corruption; it is not a secret-key signature or encryption. */
 function validateCyclingSnapshot(snapshot:SqlSnapshot){
  validateSnapshot(snapshot);
+ const aggregate=snapshot.settings[CYCLING_SETTINGS_KEY];
+ if(aggregate!==undefined)validateCyclingSettings(JSON.parse(aggregate));
  for(const run of [...snapshot.runs,...(snapshot.draft?[snapshot.draft]:[])])
   validateCyclingSettings((run as typeof run & {cyclingSettings:Parameters<typeof validateCyclingSettings>[0]}).cyclingSettings);
 }

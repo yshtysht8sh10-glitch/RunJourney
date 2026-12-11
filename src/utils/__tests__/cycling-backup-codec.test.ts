@@ -1,10 +1,14 @@
+import {createActivityRepository} from '@/repositories/activity-repository';
+import {createRestoreMaintenance} from '@/services/restore-maintenance';
+import {createMeasurementSessions} from '@/services/measurement-sessions';
+import {createMeasurementOwnership,type OwnershipState} from '@/services/measurement-ownership';
 /// <reference types="node" />
 import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {CYCLING_BACKUP_CODEC} from '@/services/cycling-backup-codec';
 import {RUNNING_BACKUP_CODEC} from '@/services/run-export';
 import {CYCLING_PROFILE,RUNNING_PROFILE} from '@/domain/measurement-profile';
-import {DEFAULT_CYCLING_SETTINGS} from '@/repositories/cycling-settings';
+import {CYCLING_SETTINGS_KEY,DEFAULT_CYCLING_SETTINGS} from '@/repositories/cycling-settings';
 import {SqliteStore,canonical,type SqlConnection} from '@/repositories/sqlite-store';
 import {encodeBackup} from '@/repositories/sqlite-backup';
 import {serializeBackup} from '@/utils/run-backup';
@@ -63,3 +67,67 @@ test('paged exports preserve the old Running header and give Cycling an incompat
  expect(JSON.parse((await cycling.next()).value!)).toEqual({format:'runjourney-cycling-paged',schemaVersion:2,activity:'cycling'});
  await expect(pagedFileLines([],'other' as never).next()).rejects.toThrow('運動種別');
 });
+
+ test.each(['{bad',JSON.stringify({...DEFAULT_CYCLING_SETTINGS,autoStop:'yes'})])('invalid aggregate settings are rejected on export and independently checksummed import: %s',async value=>{
+  const source=fixture();try{
+   await source.store.initialize();await seed(source.store);
+   const valid=JSON.parse(await CYCLING_BACKUP_CODEC.encode(source.store,digest,date));
+   await source.store.setSetting(CYCLING_SETTINGS_KEY,value);
+   await expect(CYCLING_BACKUP_CODEC.encode(source.store,digest,date)).rejects.toThrow();
+   valid.payload.snapshot.settings[CYCLING_SETTINGS_KEY]=value;
+   const {sha256:_inner,...inner}=valid.payload;valid.payload.sha256=await digest(canonical(inner));
+   const {sha256:_outer,...outer}=valid;valid.sha256=await digest(canonical(outer));
+   await expect(CYCLING_BACKUP_CODEC.decode(JSON.stringify(valid),digest)).rejects.toThrow();
+  }finally{source.db.close();}
+ });
+ test('unknown aggregate fields survive without reserialization and missing key remains valid',async()=>{
+  const source=fixture();try{
+   await source.store.initialize();await seed(source.store);
+   const absent=await CYCLING_BACKUP_CODEC.decode(await CYCLING_BACKUP_CODEC.encode(source.store,digest,date),digest);
+   expect(absent.snapshot!.settings[CYCLING_SETTINGS_KEY]).toBeUndefined();
+   const text=JSON.stringify({...DEFAULT_CYCLING_SETTINGS,future:{keep:7}});await source.store.setSetting(CYCLING_SETTINGS_KEY,text);
+   const decoded=await CYCLING_BACKUP_CODEC.decode(await CYCLING_BACKUP_CODEC.encode(source.store,digest,date),digest);
+   expect(decoded.snapshot!.settings[CYCLING_SETTINGS_KEY]).toBe(text);
+  }finally{source.db.close();}
+ });
+
+ test.each(['commit','rollback'] as const)('new runtime after %s and lost restore ACK reconciles actual SQLite drafts before START',async outcome=>{
+  const source=fixture(),target=fixture(),running=fixture(RUNNING_PROFILE);
+  try{
+   await source.store.initialize();await target.store.initialize();await running.store.initialize();await seed(source.store);
+   const before=JSON.stringify(await running.store.snapshot());
+   if(outcome==='commit')await target.store.restore((await CYCLING_BACKUP_CODEC.decode(await CYCLING_BACKUP_CODEC.encode(source.store,digest,date),digest)).snapshot!);
+   // Simulated process boundary: no old JS state survives. Native OS lock is no
+   // longer held and owner publication did not ACK. Read committed SQLite only.
+   let state:OwnershipState={version:1,generation:0,binding:null,leases:{}};
+   const client=createMeasurementOwnership(async(action,payload)=>{
+    const request=JSON.parse(payload);
+    if(action==='claim'||action==='claimSport'){
+     if(state.binding)throw Error('busy');state={...state,generation:state.generation+1,binding:{...request,generation:state.generation+1,status:'STARTING'}};
+    }else if(action==='activate')state.binding={...state.binding!,status:'ACTIVE'};
+    return JSON.stringify(state);
+   });
+   const sessions=createMeasurementSessions(client,async()=>{const r=await running.store.getDraft(),c=await target.store.getDraft();return {running:r?{...r,endedAt:r.endedAt??null}:null,cycling:c?{...c,endedAt:c.endedAt??null}:null,unownedTracking:false};});
+   if(outcome==='commit'){
+    await expect(sessions.forStart('running')).rejects.toThrow('別の計測');
+    expect((await client.read()).binding).toMatchObject({purpose:'cycling',sessionId:'cycle-draft'});
+    expect((await target.store.getDraft())!.id).toBe('cycle-draft');
+   }else{
+    expect(await sessions.forStart('running')).toBeNull();expect((await client.read()).binding).toBeNull();
+   }
+   expect(JSON.stringify(await running.store.snapshot())).toBe(before);
+  }finally{source.db.close();target.db.close();running.db.close();}
+ });
+
+ test('shared repository restores only inside the guard and publishes the committed draft ACK',async()=>{
+  const source=fixture(),target=fixture();try{
+   await source.store.initialize();await target.store.initialize();await seed(source.store);
+   const calls:string[]=[],bridge={measurementMaintenance:async(action:string,payload:string)=>{
+    calls.push(action);if(action==='begin'){expect(await target.store.getDraft()).toBeNull();return JSON.stringify({token:'guard'});}
+    const draft=await target.store.getDraft();expect(JSON.parse(payload)).toMatchObject({token:'guard',draft:{id:draft!.id,startedAt:Date.parse(draft!.startedAt)}});return JSON.stringify({completed:true});
+   }};
+   const repo=createActivityRepository(async()=>target.store,{profile:CYCLING_PROFILE,restoreGuard:createRestoreMaintenance(()=>bridge,async()=>{})});
+   await repo.restoreSnapshot(await source.store.snapshot());expect(calls).toEqual(['begin','complete']);
+   expect(await target.store.snapshot()).toEqual(await source.store.snapshot());
+  }finally{source.db.close();target.db.close();}
+ });

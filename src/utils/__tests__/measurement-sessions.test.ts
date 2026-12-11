@@ -95,3 +95,8 @@ test('buffered input uses a durable fixed ticket and is drained before STOPPING'
   expect(await f.sessions.withBufferedInput('cycling', 2100, 20, work)).toBeNull();
   expect(work).toHaveBeenCalledTimes(1);
 });
+
+test('maintenance refusal reaches the existing START error path with an explicit user reason',async()=>{
+ const client=createMeasurementOwnership(async()=>{throw Error('OWNERSHIP_MAINTENANCE_BUSY');});
+ await expect(client.read()).rejects.toThrow('バックアップ復元中');
+});

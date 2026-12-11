@@ -10,6 +10,7 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
 class RunAnnouncerModule : Module() {
+  private val maintenanceModuleId = java.util.UUID.randomUUID().toString()
   private val ownershipWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
   private fun setFinishClock(enabled: Boolean, purpose: String) {
     val context = requireNotNull(appContext.reactContext)
@@ -30,6 +31,12 @@ class RunAnnouncerModule : Module() {
       ownershipWorker.execute {
         try { promise.resolve(MeasurementOwnership(requireNotNull(appContext.reactContext)).command(action, payload)) }
         catch (error: Exception) { promise.reject("ERR_MEASUREMENT_OWNERSHIP", error.message?.takeIf { it.matches(Regex("OWNERSHIP_[A-Z_]+")) } ?: "OWNERSHIP_STORAGE_FAILED", null) }
+      }
+    }
+    AsyncFunction("measurementMaintenance") { action: String, payload: String, promise: Promise ->
+      ownershipWorker.execute {
+        try { promise.resolve(MeasurementOwnership(requireNotNull(appContext.reactContext)).maintain(maintenanceModuleId, action, payload)) }
+        catch (error: Exception) { promise.reject("ERR_MEASUREMENT_MAINTENANCE", error.message?.takeIf { it.matches(Regex("OWNERSHIP_[A-Z_]+")) } ?: "OWNERSHIP_STORAGE_FAILED", null) }
       }
     }
     Function("pacePeriodicVersion") { 1 }
@@ -118,6 +125,7 @@ class RunAnnouncerModule : Module() {
     }
     OnCreate { FinishClockService.pulse = { sendEvent("finishClock", emptyMap<String, Any>()) } }
     OnDestroy {
+      MeasurementOwnership.closeModule(maintenanceModuleId)
       ownershipWorker.shutdown()
       FinishClockService.pulse = null
       if (appContext.reactContext?.packageName == "app.runjourney.mobile.test") DetectorJournalStorage.stop()
