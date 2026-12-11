@@ -21,6 +21,7 @@ import type { DetectorJournal } from '@/services/detector-journal';
 /** Each fixed store owns independent RAM, queue and checkpoints. No selected-kind global. */
 export function createActivityRepository(database: () => Promise<SqliteStore>, options: {
   journal?: typeof DetectorJournal; profile?: MeasurementProfile; validateActive?: (run: ActiveRun) => void;
+  restoreGuard?: import('@/services/restore-maintenance').RestoreGuard;
 } = {}) {
   const journal = options.journal;
   const profile = options.profile ?? RUNNING_PROFILE;
@@ -88,13 +89,13 @@ const RunRepository = {
   restoreSnapshot(snapshot: SqlSnapshot) {
     validateSnapshot(snapshot); if (snapshot.draft) options.validateActive?.(snapshot.draft);
     const copy: SqlSnapshot = JSON.parse(JSON.stringify(snapshot));
-    return serialized(async () => (await database()).restore(copy));
+    return serialized(async () => { const store=await database();return options.restoreGuard?options.restoreGuard(store,()=>store.restore(copy)):store.restore(copy); });
   },
   getBackupRuns(): Promise<RunRecord[]> { return serialized(async () => (await database()).list(true)); },
   importRuns(incoming: RunRecord[]): Promise<{ added: number; skipped: number }> {
     validateRuns(incoming);
     const snapshot: RunRecord[] = JSON.parse(JSON.stringify(incoming));
-    return serialized(async () => (await database()).importRuns(snapshot));
+    return serialized(async () => { const store=await database();return options.restoreGuard?options.restoreGuard(store,()=>store.importRuns(snapshot)):store.importRuns(snapshot); });
   },
   getRun(id: string): Promise<RunRecord | null> {
     return serialized(async () => {

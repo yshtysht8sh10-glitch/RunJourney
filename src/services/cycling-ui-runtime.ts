@@ -1,3 +1,4 @@
+import {CYCLING_BACKUP_CODEC} from './cycling-backup-codec';
 import {CYCLING_PROFILE} from '@/domain/measurement-profile';
 import type {ActivityUiRuntime} from '@/components/activity-runtime';
 import {CyclingService} from './cycling-service';
@@ -23,8 +24,8 @@ export const CYCLING_UI_RUNTIME:ActivityUiRuntime=Object.freeze({kind:'cycling',
  paceSettings:CyclingActivitySettings.pace,clockSettings:CyclingActivitySettings.clock,finishSettings:CyclingActivitySettings.finish,
  cueSettings:CyclingActivitySettings.cues,warningSettings:CyclingActivitySettings.warning,recoverySettings:createRecoverySettings(CyclingActivitySettings.storage),
  cues:CyclingGoalCues,announcements:CyclingServiceVoice,audio:CyclingAdaptiveAudio,
- transfer:Object.freeze({...createRunExport({kind:'cycling',open:cyclingDatabase,policy:CYCLING_PROFILE.distance}),
-  exportPagedRun:createPagedRunExport(CyclingRepository.repository.pagedSource,false)}),
+ transfer:Object.freeze({...createRunExport({kind:'cycling',open:cyclingDatabase,policy:CYCLING_PROFILE.distance,codec:CYCLING_BACKUP_CODEC}),
+  exportPagedRun:createPagedRunExport(CyclingRepository.repository.pagedSource,true,'cycling')}),
  // Remote namespace/rules and approval belong to F6. No fallback to Running.
  sync:Object.freeze({available:false,queue:async()=>{throw Error('サイクリング同期は未接続です');},client:()=>{throw Error('サイクリング同期は未接続です');}}),
  diagnostics:null,

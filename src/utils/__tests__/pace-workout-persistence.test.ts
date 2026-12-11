@@ -11,6 +11,9 @@ import { ActiveRun, RunRecord } from '@/types/run';
 import { effectiveDistance, effectiveRun } from '@/utils/run-model';
 import { encodeBackup, decodeBackup } from '@/repositories/sqlite-backup';
 import { createHash } from 'node:crypto';
+// SQL/lifecycle unit fixture only. Native restore exclusion is exercised by
+// restore-entry-isolation and MeasurementMaintenanceTest, not mocked as device acceptance.
+jest.mock('@/services/restore-maintenance',()=>({runningRestoreMaintenance:async(_store:unknown,operation:()=>Promise<unknown>)=>operation()}));
 
 jest.mock('@/tasks/location-task', () => ({ LOCATION_TASK_NAME: 'pace-test-task' }));
 jest.mock('@/utils/build', () => ({ isStandaloneTest: () => true }));

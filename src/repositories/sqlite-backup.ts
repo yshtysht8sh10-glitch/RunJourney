@@ -1,3 +1,4 @@
+import {runningRestoreMaintenance} from '@/services/restore-maintenance';
 import { HISTORY_GROUP_KEY, parseHistoryGroups } from '../domain/history-groups';
 import { CUE_SETTINGS_KEY,validCueSettings,validCueState } from '../domain/goal-cues';
 import { ActiveRun, RunRecord } from '../types/run';
@@ -37,7 +38,7 @@ export async function decodeBackup(text: string, digest: Digest): Promise<Sqlite
   if (await digest(canonical(body)) !== sha256) throw new Error('バックアップのSHA-256が一致しません');
   validateSnapshot(backup.snapshot); return backup;
 }
-export async function restoreBackup(store: SqliteStore, text: string, digest: Digest) {
-  const backup = await decodeBackup(text, digest); return store.restore(backup.snapshot);
+export async function restoreBackup(store: SqliteStore, text: string, digest: Digest, guard:import('@/services/restore-maintenance').RestoreGuard=runningRestoreMaintenance) {
+  const backup = await decodeBackup(text, digest); return guard(store,()=>store.restore(backup.snapshot));
 }
 export type { ActiveRun };

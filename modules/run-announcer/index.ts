@@ -3,6 +3,7 @@ import { requireNativeModule } from 'expo-modules-core';
 type RunAnnouncer = {
   activityVoiceVersion?(): number;
   finishActivityGoalCues?(runId: string, generation: number): boolean;
+  measurementMaintenance?(action: string, payload: string): Promise<string>;
   measurementOwnership?(action: string, payload: string): Promise<string>;
   pacePeriodicVersion?(): number;
   pacePeriodicState?(runId: string, configKey: string): string;

@@ -8,6 +8,9 @@ const os = require('node:os');
 const path = require('node:path');
 const {spawnSync} = require('node:child_process');
 const {createHash} = require('node:crypto');
+// This PC SQL-only fixture has no Native ownership. Actual guard contracts are
+// covered by restore-entry-isolation and Native MeasurementMaintenanceTest.
+const sqlOnlyGuard = (_store, operation) => operation();
 const digest = async text => createHash('sha256').update(text).digest('hex');
 const run = id => ({id,startedAt:new Date(0).toISOString(),endedAt:new Date(10000).toISOString(),createdAt:'',updatedAt:'',distanceMeters:0,points:[],events:[]});
 const temporary = () => fs.mkdtempSync(path.join(os.tmpdir(),'runjourney-sqlite-test-'));
@@ -72,12 +75,12 @@ test('backup uses committed WAL data; failed backup/restore and repeated restore
   assert.ok(fs.existsSync(path.join(root,'db.sqlite-wal')));
   const before=canonical(await db.store.snapshot()),backup=await encodeBackup(db.store,digest),decoded=await decodeBackup(backup,digest);
   await assert.rejects(encodeBackup(db.store,async()=>{throw Error('backup failed')}),/backup failed/);assert.equal(canonical(await db.store.snapshot()),before);
-  await assert.rejects(restoreBackup(db.store,backup.replace('"old"','"tampered"'),digest),/SHA-256/);
+  await assert.rejects(restoreBackup(db.store,backup.replace('"old"','"tampered"'),digest,sqlOnlyGuard),/SHA-256/);
   const fresh=open(path.join(root,'fresh.sqlite'));let failed=false;
   fresh.inject(sql=>{if(!failed&&sql.startsWith('INSERT INTO gps_points')){failed=true;throw Error('restore failed')}});
-  await assert.rejects(restoreBackup(fresh.store,backup,digest),/restore failed/);assert.equal((await fresh.store.snapshot()).runs.length,0);
-  fresh.inject(undefined);await restoreBackup(fresh.store,backup,digest);assert.equal(canonical(await fresh.store.snapshot()),before);
-  assert.equal((await restoreBackup(fresh.store,backup,digest)).added,0);assert.equal(canonical(await fresh.store.snapshot()),before);
+  await assert.rejects(restoreBackup(fresh.store,backup,digest,sqlOnlyGuard),/restore failed/);assert.equal((await fresh.store.snapshot()).runs.length,0);
+  fresh.inject(undefined);await restoreBackup(fresh.store,backup,digest,sqlOnlyGuard);assert.equal(canonical(await fresh.store.snapshot()),before);
+  assert.equal((await restoreBackup(fresh.store,backup,digest,sqlOnlyGuard)).added,0);assert.equal(canonical(await fresh.store.snapshot()),before);
   const conflict=open(':memory:');await conflict.store.importRuns([{...run('old'),distanceMeters:7}]);
   await conflict.store.restore({...decoded.snapshot,draft:null});assert.equal((await conflict.store.getRun('old')).distanceMeters,7);
   conflict.close();fresh.close();

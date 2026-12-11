@@ -10,6 +10,9 @@ import { createHash } from 'node:crypto';
 import { syntheticRun } from '@/test/long-run';
 import { SCHEMA_VERSION } from '@/repositories/sqlite-store';
 import { effectiveRun } from '@/utils/run-model';
+// SQL/lifecycle unit fixture only. Native restore exclusion is exercised by
+// restore-entry-isolation and MeasurementMaintenanceTest, not mocked as device acceptance.
+jest.mock('@/services/restore-maintenance',()=>({runningRestoreMaintenance:async(_store:unknown,operation:()=>Promise<unknown>)=>operation()}));
 
 jest.mock('@/tasks/location-task', () => ({ LOCATION_TASK_NAME: 'sqlite-test-task' }));
 jest.mock('@/utils/build', () => ({ isStandaloneTest: () => true }));

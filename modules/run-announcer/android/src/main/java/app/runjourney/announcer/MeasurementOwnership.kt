@@ -23,13 +23,73 @@ class MeasurementOwnership(private val context: Context, private val ioCheck: (S
   private val directory = File(context.noBackupFilesDir, "measurement-ownership-v1")
   private val stateFile get() = File(directory, "owner.json")
 
-  companion object { private val monitor = Any(); private val ensuredDirectories = mutableSetOf<String>() }
+  private data class Maintenance(val moduleId: String, val token: String, val purpose: String, val file: RandomAccessFile, val lock: java.nio.channels.FileLock)
+  companion object {
+    private val monitor = Any()
+    private val ensuredDirectories = mutableSetOf<String>()
+    private val maintenance = mutableMapOf<String, Maintenance>()
+    private val closedModules = mutableSetOf<String>()
+    internal fun closeModule(id: String) = synchronized(monitor) { closedModules.add(id); Unit }
+  }
+  private fun ensureDirectory() {
+    val created = !directory.isDirectory
+    check(!created || directory.mkdirs()) { "OWNERSHIP_DIRECTORY" }
+    if (created || directory.absolutePath !in ensuredDirectories) {
+      syncDirectory(requireNotNull(directory.parentFile)); ensuredDirectories.add(directory.absolutePath)
+    }
+  }
+  /** Retain the OS lock across the asynchronous SQLite transaction. There is no
+   * timeout or module-destroy release: an uncertain commit must fence START.
+   * Process death releases the lock; the next JS runtime inspects both drafts. */
+  internal fun maintain(moduleId: String, action: String, payload: String): String = synchronized(monitor) {
+    check(payload.length <= 4096) { "OWNERSHIP_SIZE" }
+    val request = JSONObject(payload)
+    val path = directory.absolutePath
+    if (action == "begin") {
+      val purpose = request.getString("purpose")
+      check(purpose in listOf("running", "cycling")) { "OWNERSHIP_PURPOSE" }
+      check(moduleId !in closedModules) { "OWNERSHIP_MODULE_CLOSED" }
+      check(!maintenance.containsKey(path)) { "OWNERSHIP_MAINTENANCE_BUSY" }
+      ensureDirectory()
+      val file = RandomAccessFile(File(directory, "owner.lock"), "rw")
+      val lock = try { file.channel.tryLock() } catch (error: Exception) { file.close(); throw error }
+      if (lock == null) { file.close(); error("OWNERSHIP_MAINTENANCE_BUSY") }
+      try {
+        val state = load()
+        check(state.isNull("binding") && state.getJSONObject("leases").length() == 0) { "OWNERSHIP_BUSY" }
+        val token = UUID.randomUUID().toString()
+        maintenance[path] = Maintenance(moduleId, token, purpose, file, lock)
+        JSONObject().put("token", token).toString()
+      } catch (error: Exception) { lock.release(); file.close(); throw error }
+    } else {
+      check(action == "complete") { "OWNERSHIP_MAINTENANCE_ACTION" }
+      val held = maintenance[path] ?: error("OWNERSHIP_MAINTENANCE_MISSING")
+      check(held.moduleId == moduleId && held.token == request.getString("token")) { "OWNERSHIP_MAINTENANCE_TOKEN" }
+      val state = load()
+      check(state.isNull("binding") && state.getJSONObject("leases").length() == 0) { "OWNERSHIP_BUSY" }
+      // Bind a restored unfinished draft before unlocking. Even a START whose
+      // earlier JS draft inspection raced the restore cannot claim this owner.
+      if (!request.isNull("draft")) {
+        val draft = request.getJSONObject("draft")
+        val next = state.getLong("generation") + 1
+        val binding = JSONObject().put("purpose", held.purpose).put("databaseKey", if(held.purpose == "running") "runjourney.sqlite" else "runjourney-cycling.sqlite")
+          .put("sessionId", draft.getString("id")).put("startedAt", draft.getDouble("startedAt"))
+          .put("profileVersion", 1).put("generation", next)
+          .put("status", if (draft.getBoolean("ended")) "STOPPING" else "ACTIVE")
+        validateBinding(binding)
+        state.put("binding", binding).put("generation", next); save(state)
+      }
+      held.lock.release(); held.file.close(); maintenance.remove(path)
+      JSONObject().put("completed", true).toString()
+    }
+  }
 
   /** The non-exported Android services and Expo module share this process. Keep
    * control dispatch atomic with this process's ownership mutations, including
    * handler callbacks. Durable ownership itself still uses its OS file lock.
    * Legacy installations need no ownership file to use their normal controls. */
   internal fun <T> withControlState(block: (JSONObject) -> T): T = synchronized(monitor) {
+    check(!maintenance.containsKey(directory.absolutePath)) { "OWNERSHIP_MAINTENANCE_BUSY" }
     val state = if (stateFile.exists() || File(stateFile.path + ".bak").exists()) JSONObject(command("read")) else fresh()
     block(state)
   }
@@ -135,12 +195,8 @@ class MeasurementOwnership(private val context: Context, private val ioCheck: (S
 
   fun command(action: String, payload: String = "{}"): String = synchronized(monitor) {
     check(payload.length <= 4096) { "OWNERSHIP_SIZE" }
-    val created = !directory.isDirectory
-    check(!created || directory.mkdirs()) { "OWNERSHIP_DIRECTORY" }
-    // Persist the directory once per process, and retry after a failed creation ACK.
-    if (created || directory.absolutePath !in ensuredDirectories) {
-      syncDirectory(requireNotNull(directory.parentFile)); ensuredDirectories.add(directory.absolutePath)
-    }
+    check(!maintenance.containsKey(directory.absolutePath)) { "OWNERSHIP_MAINTENANCE_BUSY" }
+    ensureDirectory()
     RandomAccessFile(File(directory, "owner.lock"), "rw").use { lockFile ->
       lockFile.channel.lock().use {
         val state = load(); val request = JSONObject(payload)

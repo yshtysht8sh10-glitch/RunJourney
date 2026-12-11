@@ -16,6 +16,7 @@ export default function CyclingLayout() {
     <Tabs.Screen name="history-group-detail" options={{href:null}}/>
     <Tabs.Screen name="run-recovery" options={{href:null}}/>
     <Tabs.Screen name="trash" options={{href:null}}/>
+    <Tabs.Screen name="data-transfer" options={{href:null}}/>
     <Tabs.Screen name="map" options={{ href: null }} /><Tabs.Screen name="run-summary" options={{href:null}}/>
   </Tabs></ActivityRuntimeProvider>;
 }
