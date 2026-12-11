@@ -33,6 +33,27 @@ internal object DetectorJournalStorage {
   const val TOTAL_BYTES = 256L * 1024 * 1024
   const val RETENTION_MS = 7L * 86400000
   private const val ALIAS = "runjourney.detector-journal.v1"
+  private fun used(root: File) = root.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+  // One app-wide disk ceiling, independent fixed roots/keys/queues/cursors.
+  private val diskBudgetLock = Any()
+  private fun totalUsed(context:Context) = used(File(context.noBackupFilesDir,"detector-journal-v1")) + used(File(context.noBackupFilesDir,"detector-journal-cycling-v1"))
+  private val runningStore by lazy { Store("running") }
+  private val cyclingStore by lazy { Store("cycling") }
+  internal fun activity(purpose: String): Store = when(purpose) {
+    "running" -> runningStore; "cycling" -> cyclingStore; else -> error("Diagnostic purpose")
+  }
+  internal fun root(context: Context) = runningStore.root(context)
+  fun stats(context: Context) = runningStore.stats(context)
+  fun open(context: Context) = runningStore.open(context)
+  fun offer(payload: String) = runningStore.offer(payload)
+  fun stop() = runningStore.stop()
+  fun list(context: Context) = runningStore.list(context)
+  fun read(context: Context,id:String,offset:Int) = runningStore.read(context,id,offset)
+  fun openReader(context:Context,id:String) = runningStore.openReader(context,id)
+  fun nextPage(context:Context,token:String) = runningStore.nextPage(context,token)
+  fun closeReader(context:Context,token:String) = runningStore.closeReader(context,token)
+  internal class Store(private val purpose:String,private val keyProvider:(()->SecretKey)?=null,private val totalLimit:Long=TOTAL_BYTES) {
+    init { require(purpose in listOf("running","cycling") && totalLimit in 1..TOTAL_BYTES) }
   private val worker = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "detector-journal").apply { isDaemon = true } }
   private val lock = Any()
   private var cursor: Pair<String, Reader>? = null
@@ -68,24 +89,27 @@ internal object DetectorJournalStorage {
 
   internal fun root(context: Context): File {
     check(context.packageName == "app.runjourney.mobile.test") { "Test only" }
-    return File(context.noBackupFilesDir, "detector-journal-v1").apply { check(exists() || mkdirs()) }
+    return File(context.noBackupFilesDir, (if(purpose == "running") "detector-journal-v1" else "detector-journal-cycling-v1")).apply { check(exists() || mkdirs()) }
   }
   private fun key(): SecretKey {
+    keyProvider?.let { return it() }
+    val alias = if(purpose == "running") ALIAS else "runjourney.detector-journal.cycling.v1"
     val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-    (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+    (store.getKey(alias, null) as? SecretKey)?.let { return it }
     return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
-      init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+      init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
         .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
       generateKey()
     }
   }
-  private fun used(root: File) = root.walkTopDown().filter { it.isFile }.sumOf { it.length() }
   fun open(context: Context): String = worker.submit<String> {
     val root = root(context)
     synchronized(lock) { check(active == null && !accepting && budget.count == 0) { "Capture busy" } }
     closeReader()
-    check(used(root) + 128 < TOTAL_BYTES) { "Capacity" }
-    val journal = Journal(root, UUID.randomUUID().toString(), key())
+    val journal = synchronized(diskBudgetLock) {
+      check(totalUsed(context) + 128 < totalLimit) { "Capacity" }
+      Journal(root, UUID.randomUUID().toString(), key(), totalLimit = totalLimit, totalUsage = { totalUsed(context) })
+    }
     synchronized(lock) { active = journal;lastJournal=journal;failureCode=""; accepting = true; generation++
       acceptedCount=0;rejectedCount=0;maxPendingBytes=0;maxPendingCount=0;writeTimes.clear();queueTimes.clear() }
     journal.id
@@ -177,6 +201,8 @@ internal object DetectorJournalStorage {
   fun closeReader(context: Context, token: String) {
     root(context)
     worker.submit { if (cursor?.first == token) closeReader() }.get()
+  }
+
   }
 
   internal class Reader(root: File, private val id: String, private val secret: SecretKey) : AutoCloseable {
@@ -288,7 +314,7 @@ internal object DetectorJournalStorage {
   }
 
   internal class Journal(val root: File, val id: String, val secret: SecretKey,
-    private val segmentLimit: Long = SEGMENT_BYTES, private val sessionLimit: Long = SESSION_BYTES, private val totalLimit: Long = TOTAL_BYTES, private val compact: Boolean = true) {
+    private val segmentLimit: Long = SEGMENT_BYTES, private val sessionLimit: Long = SESSION_BYTES, private val totalLimit: Long = TOTAL_BYTES, private val compact: Boolean = true, private val totalUsage: () -> Long = { used(root) }) {
     @Volatile var failed = false
     @Volatile var inputCount=0;private set
     private val dir = File(root, id).apply { check(mkdir()); File(this, "status").writeText("CAPTURING") }
@@ -327,10 +353,12 @@ internal object DetectorJournalStorage {
       val length = encrypted.size + 4L
       var file = File(dir, "%04d.enc".format(segment))
       if (file.length() + length > segmentLimit) { segment++; file = File(dir, "%04d.enc".format(segment)) }
-      check(length <= segmentLimit && size + length + 128 <= sessionLimit && used(root) + length + 128 <= totalLimit) { "Capacity" }
-      FileOutputStream(file, true).use { stream ->
-        val output = java.io.DataOutputStream(stream)
-        output.writeInt(encrypted.size); output.write(encrypted); output.flush(); stream.fd.sync()
+      synchronized(diskBudgetLock) {
+        check(length <= segmentLimit && size + length + 128 <= sessionLimit && totalUsage() + length + 128 <= totalLimit) { "Capacity" }
+        FileOutputStream(file, true).use { stream ->
+          val output = java.io.DataOutputStream(stream)
+          output.writeInt(encrypted.size); output.write(encrypted); output.flush(); stream.fd.sync()
+        }
       }
       size += length; previous = JournalCipher.hash(plain); seq++
       lastKind = body.getString("kind")
