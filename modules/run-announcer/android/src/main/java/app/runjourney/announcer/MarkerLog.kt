@@ -10,7 +10,8 @@ import org.json.JSONObject
 import android.util.Base64
 
 /** Independent marker sidecar. Never opens RUN SQLite, detector journals or voice logs. */
-internal class MarkerLog(private val file: File, private val key: SecretKey) {
+internal class MarkerLog(private val file: File, private val key: SecretKey,
+  private val totalUsage:()->Long={file.parentFile!!.listFiles()?.sumOf { it.length() } ?: 0L}) {
   private var sequence = 0
   private var previous = ""
   private var ended = false
@@ -24,11 +25,14 @@ internal class MarkerLog(private val file: File, private val key: SecretKey) {
     val payload = JSONObject().put("iv", Base64.encodeToString(iv, Base64.NO_WRAP))
       .put("cipher", Base64.encodeToString(cipher.doFinal(plain), Base64.NO_WRAP)).toString() + "\n"
     check(file.length() + payload.toByteArray(Charsets.UTF_8).size <= 2_000_000)
-    check((file.parentFile!!.listFiles()?.sumOf { it.length() } ?: 0) + payload.toByteArray(Charsets.UTF_8).size <= 10_000_000)
-    FileOutputStream(file, true).use { it.write(payload.toByteArray(Charsets.UTF_8)); it.fd.sync() }
+    synchronized(quotaLock) {
+      check(totalUsage() + payload.toByteArray(Charsets.UTF_8).size <= 10_000_000)
+      FileOutputStream(file, true).use { it.write(payload.toByteArray(Charsets.UTF_8)); it.fd.sync() }
+    }
     previous = digest(plain); sequence++; ended = kind == "END"
   }
   companion object {
+    private val quotaLock=Any()
     private fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
     fun read(file: File, key: SecretKey): JSONObject {
       check(file.length() <= 2_100_000) { "Marker size" }

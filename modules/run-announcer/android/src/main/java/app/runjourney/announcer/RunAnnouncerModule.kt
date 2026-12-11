@@ -11,7 +11,25 @@ import expo.modules.kotlin.modules.ModuleDefinition
 
 class RunAnnouncerModule : Module() {
   private val maintenanceModuleId = java.util.UUID.randomUUID().toString()
+  private val journalCaptures=DiagnosticCaptureRegistry { purpose,id -> DetectorJournalStorage.activity(purpose).stopFor(id) }
   private val ownershipWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+  private fun openDiagnosticJournal(purpose:String):String {
+    val context=requireNotNull(appContext.reactContext)
+    val generation=checkNotNull(LegacyMeasurementControl.forPurpose<Long?>(context,purpose,null){LegacyMeasurementControl.generation(it)}){"OTHER_MEASUREMENT"}
+    // Disk/key/reader work must never retain the GPS ownership monitor.
+    val store=DetectorJournalStorage.activity(purpose)
+    val id=store.open(context)
+    val accepted=LegacyMeasurementControl.forPurpose(context,purpose,false,generation){journalCaptures.accept(purpose,id)}
+    if(!accepted){store.stopFor(id);error("DIAGNOSTIC_OWNER_OR_MODULE_CHANGED")}
+    return id
+  }
+  private fun offerDiagnosticJournal(purpose:String,captureId:String,payload:String):Boolean {
+    val context=requireNotNull(appContext.reactContext)
+    return LegacyMeasurementControl.forPurpose(context,purpose,false){state ->
+      val owner=state.optJSONObject("binding")
+      DetectorJournalStorage.activity(purpose).offerFor(captureId,payload,owner?.getString("sessionId"),owner?.getLong("generation"))
+    }
+  }
   private fun setFinishClock(enabled: Boolean, purpose: String) {
     val context = requireNotNull(appContext.reactContext)
     LegacyMeasurementControl.forPurpose(context, purpose, Unit) { state ->
@@ -81,17 +99,10 @@ class RunAnnouncerModule : Module() {
     }
     Function("activityJournalVersion") { 1 }
     AsyncFunction("activityJournalOpen") { purpose:String ->
-      val context=requireNotNull(appContext.reactContext)
-      val store=DetectorJournalStorage.activity(purpose)
-      checkNotNull(LegacyMeasurementControl.forPurpose<String?>(context,purpose,null) { store.open(context) }) { "OTHER_MEASUREMENT" }
+      openDiagnosticJournal(purpose)
     }
     Function("activityJournalOffer") { purpose:String,captureId:String,payload:String ->
-      val context=requireNotNull(appContext.reactContext)
-      val store=DetectorJournalStorage.activity(purpose)
-      LegacyMeasurementControl.forPurpose(context,purpose,false) { state ->
-        val owner=state.optJSONObject("binding")
-        store.offerFor(captureId,payload,owner?.getString("sessionId"),owner?.getLong("generation"))
-      }
+      offerDiagnosticJournal(purpose,captureId,payload)
     }
     Function("activityJournalStop") { purpose:String,captureId:String ->
       // Cleanup of an accepted capture must survive owner release/change. The
@@ -112,15 +123,14 @@ class RunAnnouncerModule : Module() {
       } } catch(_:Exception) { throw IllegalStateException("Diagnostic journal unavailable") }
     }
     AsyncFunction("detectorJournalOpen") {
-      checkNotNull(LegacyMeasurementControl.run<String?>(requireNotNull(appContext.reactContext), null) { DetectorJournalStorage.open(requireNotNull(appContext.reactContext)) }) { "OTHER_MEASUREMENT" }
+      openDiagnosticJournal("running")
     }
     Function("detectorJournalOffer") { payload: String ->
-      LegacyMeasurementControl.run(requireNotNull(appContext.reactContext), false) { _ -> DetectorJournalStorage.offer(payload)
-      }
+      journalCaptures.capture("running")?.let{offerDiagnosticJournal("running",it,payload)}?:false
     }
     Function("detectorJournalStop") {
-      LegacyMeasurementControl.run(requireNotNull(appContext.reactContext), Unit) { _ -> DetectorJournalStorage.stop()
-      }
+      journalCaptures.capture("running")?.let{DetectorJournalStorage.activity("running").stopFor(it)}
+      Unit
     }
     AsyncFunction("detectorJournalList") { DetectorJournalStorage.list(requireNotNull(appContext.reactContext)) }
     AsyncFunction("detectorJournalRead") { id: String, offset: Int ->
@@ -160,7 +170,7 @@ class RunAnnouncerModule : Module() {
       MeasurementOwnership.closeModule(maintenanceModuleId)
       ownershipWorker.shutdown()
       FinishClockService.pulse = null
-      if (appContext.reactContext?.packageName == "app.runjourney.mobile.test") DetectorJournalStorage.stop()
+      journalCaptures.close()
     }
     Function("previewFinishClock") { leaseMs: Double ->
       LegacyMeasurementControl.run(requireNotNull(appContext.reactContext), Unit) { controlState ->

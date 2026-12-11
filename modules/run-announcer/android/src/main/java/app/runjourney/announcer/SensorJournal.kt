@@ -10,7 +10,8 @@ import org.json.JSONObject
 /** Separate append-only authenticated store. No SQLite, retention or detector dependencies. */
 internal class SensorJournal(val file: File, private val key: SecretKey,
   private val sessionLimit: Long = 16L * 1024 * 1024,
-  private val totalLimit: Long = 64L * 1024 * 1024) : Closeable {
+  private val totalLimit: Long = 64L * 1024 * 1024,
+  private val totalUsage:()->Long={file.parentFile!!.listFiles()?.sumOf { it.length() } ?: 0L}) : Closeable {
   private var sequence = 0
   private var previous = ByteArray(32)
   private var ended = false
@@ -31,7 +32,7 @@ internal class SensorJournal(val file: File, private val key: SecretKey,
     check(cipher.iv.size == 12)
     val encrypted = cipher.doFinal(plain)
     val size = 4L + 12 + encrypted.size
-    val total = file.parentFile!!.listFiles()?.sumOf { it.length() } ?: 0
+    val total = totalUsage()
     // Keep space for END even if the data budget is exhausted.
     val reserve = if (kind == "END") 0 else 4096
     check(file.length() + size + reserve <= sessionLimit && total + size + reserve <= totalLimit) { "CAPACITY" }

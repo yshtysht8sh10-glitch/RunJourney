@@ -42,8 +42,12 @@ class RunMarkerService : Service() {
     @Volatile private var alive = false
     @Volatile private var activeToken = ""
     @Volatile private var failNextAck = false
+    private var diagnosticPurpose="running"
+    fun protocolActive(purpose:String) = diagnosticPurpose==purpose && protocolActive()
+    fun activeSessionId(purpose:String) = if(diagnosticPurpose==purpose) activeSessionId() else ""
     fun protocolActive() = mode == "protocol" && state in listOf("STARTING", "RECORDING")
     fun activeSessionId() = if (active()) activeToken else ""
+    fun lastSessionId(purpose:String) = if(diagnosticPurpose==purpose) activeToken else ""
     fun lastSessionId() = activeToken
     fun active() = state in listOf("STARTING", "RECORDING", "CLOSING")
     private fun acceptanceReason() = MarkerAcceptance.reason(state, ready, mode == "protocol", SensorDiagnostics.recording(), count)

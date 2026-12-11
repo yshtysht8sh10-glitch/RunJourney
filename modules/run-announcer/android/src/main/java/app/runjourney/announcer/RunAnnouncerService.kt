@@ -458,13 +458,18 @@ class RunAnnouncerService : Service(), TextToSpeech.OnInitListener {
   }
   private fun validInState(n: JSONObject): Boolean {
     val type = n.optString("type")
-    if (diagnostic(n)) return packageName == "app.runjourney.mobile.test" &&
+    if (diagnostic(n)) {
+    val diagnosticPurpose=if(n.optJSONObject("data")?.optString("runId")?.startsWith("cycling:")==true) "cycling" else "running"
+    val sensor=SensorDiagnostics.forPurpose(diagnosticPurpose)
+    val diagnosticRun=if(diagnosticPurpose=="running")sensor.associatedRunId() else "cycling:"+sensor.associatedRunId()
+    return packageName == "app.runjourney.mobile.test" &&
       !GoalCueFence.ended(this, n.optJSONObject("data")?.optString("runId") ?: "") &&
-      (n.optJSONObject("data")?.optString("markerSessionId").isNullOrBlank() || n.getJSONObject("data").optString("markerSessionId") == RunMarkerService.lastSessionId()) &&
-      (n.optJSONObject("data")?.optString("feedbackKind") != "SENSOR_STARTED" || SensorDiagnostics.recording()) && DiagnosticFeedbackPolicy.valid(
+      (n.optJSONObject("data")?.optString("markerSessionId").isNullOrBlank() || n.getJSONObject("data").optString("markerSessionId") == RunMarkerService.lastSessionId(diagnosticPurpose)) &&
+      (n.optJSONObject("data")?.optString("feedbackKind") != "SENSOR_STARTED" || sensor.recording()) && DiagnosticFeedbackPolicy.valid(
       n.optJSONObject("data")?.optString("runId") ?: "", n.optJSONObject("data")?.optString("sensorSessionId") ?: "",
-      SensorDiagnostics.associatedRunId(), SensorDiagnostics.associatedSessionId(), debugPrefs.getString("finishedRun", "") ?: "") &&
+      diagnosticRun, sensor.associatedSessionId(), debugPrefs.getString("finishedRun", "") ?: "") &&
       !(ended && batchRunId == n.optJSONObject("data")?.optString("runId"))
+    }
     if ((type == "GOAL_WARNING" || VoicePolicy.goalCue(type)) && n.optJSONObject("data")?.optString("goalRevision") != goalRevision) return false
     val c=cueContext
     if(type=="GOAL_WARNING" && c?.optString("revision")==goalRevision && c.optBoolean("suppressWarning")) return false
@@ -581,7 +586,8 @@ class RunAnnouncerService : Service(), TextToSpeech.OnInitListener {
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     if (intent?.action == ACTION_BATCH && !intent.hasExtra(LegacyMeasurementControl.GENERATION)) return onAcceptedStartCommand(intent, flags, startId)
     var admitted = false
-    val result = LegacyMeasurementControl.run(this, START_NOT_STICKY, LegacyMeasurementControl.expected(intent)) {
+    val purpose=if(intent?.action==ACTION_DIAGNOSTIC_FEEDBACK) intent.getStringExtra("diagnosticPurpose")?:"running" else "running"
+    val result = LegacyMeasurementControl.forPurpose(this,purpose, START_NOT_STICKY, LegacyMeasurementControl.expected(intent)) {
       admitted = true; onAcceptedStartCommand(intent, flags, startId)
     }
     // A newly-created, rejected foreground service must not hit Android's

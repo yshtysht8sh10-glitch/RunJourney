@@ -21,9 +21,18 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
 /** Diagnostic-only actor. Values never enter detector/SQLite/audio; lifecycle feedback is Test-only. */
-internal object SensorDiagnostics : SensorEventListener {
-  private const val PACKAGE = "app.runjourney.mobile.test"
-  private const val ALIAS = "RunJourney.Test.SensorDiagnostics.v1"
+internal object SensorDiagnostics : SensorDiagnosticEngine("running") {
+  private val cycling by lazy { SensorDiagnosticEngine("cycling") }
+  fun forPurpose(purpose:String):SensorDiagnosticEngine = when(purpose){"running"->this;"cycling"->cycling;else->error("Diagnostic purpose")}
+}
+internal open class SensorDiagnosticEngine(private val purpose:String) : SensorEventListener {
+  init { require(purpose in listOf("running","cycling")) }
+  companion object { private const val PACKAGE = "app.runjourney.mobile.test" }
+  private val alias get()=if(purpose=="running") "RunJourney.Test.SensorDiagnostics.v1" else "RunJourney.Test.SensorDiagnostics.Cycling.v40"
+  private val storageName get()=if(purpose=="running") "sensor-diagnostic-v1" else "sensor-diagnostic-cycling-v1"
+  private val alertChannel get()=if(purpose=="running") "sensor-diagnostic-alerts-v36" else "sensor-diagnostic-cycling-alerts-v40"
+  private val alertId get()=if(purpose=="running") 6036 else 6040
+  private val auditStore get()=DiagnosticAudit.forPurpose(purpose)
   private val thread = HandlerThread("sensor-diagnostic-events").apply { start() }
   private val handler = Handler(thread.looper)
   private val worker = ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(256))
@@ -36,6 +45,7 @@ internal object SensorDiagnostics : SensorEventListener {
   private var initialized = false
   private var restoredSummary: JSONObject? = null
   private var registered = false
+  private var registeredAtNs = 0L
   @Volatile private var lastAccelReceived = 0L
   @Volatile private var lastGyroReceived = 0L
   private var noSamplesNext = false
@@ -44,23 +54,28 @@ internal object SensorDiagnostics : SensorEventListener {
   @Volatile private var warning = ""
   @Volatile private var endReason = ""
   @Volatile private var gpsStatus = "UNKNOWN"
+  private fun feedback(c:Context,kind:String,id:String,run:String,capture:String,details:JSONObject=JSONObject()) {
+    val copy=JSONObject(details.toString())
+    // Never acquire the global ownership monitor while holding an actor monitor.
+    handler.post { DiagnosticFeedback.emit(c,kind,id,run,capture,copy,purpose) }
+  }
   private fun audit(event: String, data: JSONObject = JSONObject(), seal: Boolean = false) {
-    context?.let { DiagnosticAudit.record(it, event, runId, session, data.put("sensorState", state).put("markerSessionId", RunMarkerService.activeSessionId()), seal) }
+    context?.let { auditStore.record(it, event, runId, session, data.put("sensorState", state).put("markerSessionId", RunMarkerService.activeSessionId(purpose)), seal) }
   }
   private fun changed(reason: String, summary: JSONObject? = null) {
-    context?.let { DiagnosticAudit.checkpoint(it, state, runId, session, reason, summary?.toString() ?: "") }
+    context?.let { auditStore.checkpoint(it, state, runId, session, reason, summary?.toString() ?: "") }
     audit("SENSOR_STATE", JSONObject().put("reason", reason))
   }
   @Synchronized private fun initialize(c: Context) {
     if (initialized || !allowed(c)) return
     initialized = true; context = c.applicationContext
-    val saved = c.getSharedPreferences("diagnostic-lifecycle-v36", 0)
+    val saved = c.getSharedPreferences(auditStore.preferencesName, 0)
     if (saved.getString("sensorState", "") in listOf("ARMED", "STARTING", "RECORDING", "CLOSING")) {
       runId = saved.getString("runId", "") ?: ""; session = saved.getString("session", "") ?: ""
       state = "INCOMPLETE"; failure = "PROCESS_RESTARTED"; endReason = failure
       warn("診断の準備・採取状態が再起動で失われました。今回のRUNの採取成立を確認してください。")
       changed(failure)
-      DiagnosticFeedback.emit(c, "SENSOR_STOPPED", "sensor-stopped", runId, session, JSONObject().put("reason", failure))
+      feedback(c, "SENSOR_STOPPED", "sensor-stopped", runId, session, JSONObject().put("reason", failure))
     } else if (saved.getString("sensorState", "") in listOf("SEALED", "INCOMPLETE", "UNAVAILABLE")) {
       // A stopped/failed capture remains stopped/failed after process recreation.
       // Restore only aggregate state, never restart listeners or load raw samples.
@@ -87,12 +102,12 @@ internal object SensorDiagnostics : SensorEventListener {
     audit("DIAGNOSTIC_WARNING", JSONObject().put("message", text))
     try {
       val nm = c.getSystemService(NotificationManager::class.java)
-      nm.createNotificationChannel(NotificationChannel("sensor-diagnostic-alerts-v36", "Test診断の警告", NotificationManager.IMPORTANCE_DEFAULT).apply {
+      nm.createNotificationChannel(NotificationChannel(alertChannel, "Test診断の警告", NotificationManager.IMPORTANCE_DEFAULT).apply {
         setSound(null, null); enableVibration(false)
       })
-      val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("runjourney://sensor-diagnostics")).setPackage(c.packageName)
-      val pending = android.app.PendingIntent.getActivity(c, 6036, intent, android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
-      nm.notify(6036, Notification.Builder(c, "sensor-diagnostic-alerts-v36").setSmallIcon(c.applicationInfo.icon)
+      val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(if(purpose=="running") "runjourney://sensor-diagnostics" else "runjourney://cycling/sensor-diagnostics")).setPackage(c.packageName)
+      val pending = android.app.PendingIntent.getActivity(c, alertId, intent, android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
+      nm.notify(alertId, Notification.Builder(c, alertChannel).setSmallIcon(c.applicationInfo.icon)
         .setContentTitle("Test診断を確認してください").setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
         .setContentIntent(pending).setAutoCancel(false).build())
     } catch (_: Exception) { /* Persistent screen warning remains; never interrupt normal RUN. */ }
@@ -134,19 +149,19 @@ internal object SensorDiagnostics : SensorEventListener {
   private fun clockPatch(): Boolean = try {
     Class.forName("expo.modules.location.records.LocationResponse").declaredFields.any { it.name == "diagnosticElapsedNanos" }
   } catch (_: Exception) { false }
-  private fun root(c: Context) = File(c.noBackupFilesDir, "sensor-diagnostic-v1")
+  private fun root(c: Context) = File(c.noBackupFilesDir, storageName)
   private fun key(create: Boolean): SecretKey {
     val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-    (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+    (store.getKey(alias, null) as? SecretKey)?.let { return it }
     check(create) { "NO_KEY" }
     return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-      init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+      init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
         .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
         .setRandomizedEncryptionRequired(true).build())
     }.generateKey()
   }
-  fun control(c: Context, action: String, value: String): Boolean = LegacyMeasurementControl.run(c, false) { controlAccepted(c, action, value) }
-  private fun controlAccepted(c: Context, action: String, value: String): Boolean {
+  fun control(c: Context, action: String, value: String): Boolean = LegacyMeasurementControl.forPurpose(c, purpose, false) { controlAccepted(c, action, value) }
+  @Synchronized private fun controlAccepted(c: Context, action: String, value: String): Boolean {
     if (!allowed(c)) return false
     initialize(c)
     if (action == "gpsStatus") { gpsStatus = value; return true }
@@ -158,7 +173,7 @@ internal object SensorDiagnostics : SensorEventListener {
       restoredSummary = null
       sensorsEnabled = action == "arm"; position = value; state = "ARMED"; failure = ""; warning = ""; endReason = ""
       runId = ""; session = UUID.randomUUID().toString(); noSamplesNext = false
-      c.getSystemService(NotificationManager::class.java).cancel(6036)
+      c.getSystemService(NotificationManager::class.java).cancel(alertId)
       val armedSession = session
       cached = JSONObject().put("state", "ARMED").put("displayState", "ARMED").put("sessionId", armedSession).toString()
       handler.post { if (state == "ARMED" && session == armedSession) {
@@ -170,23 +185,23 @@ internal object SensorDiagnostics : SensorEventListener {
     // Accepted cleanup belongs to the captured diagnostic session, not the next
     // measurement owner. It must still release the old sensors after RUN STOP.
     if (action == "off") { if (state == "ARMED") { state = "OFF"; changed("USER_DISARMED") } else { val endingSession = session; handler.post { if (session == endingSession) finish("USER_ENDED", true) } }; return true }
-    if (action == "begin") { LegacyMeasurementControl.post(c, handler) {
+    if (action == "begin") { LegacyMeasurementControl.postForPurpose(c, purpose, handler) post@{
       if (runId == value && state in listOf("STARTING", "RECORDING", "CLOSING", "SEALED", "INCOMPLETE")) return@post
       if (runId != value) restoredSummary = null
       runId = value; audit("RUN_START")
       if (state == "ARMED") begin(c.applicationContext, value, "RUN", 95 * 60_000L)
       else { audit("SENSOR_BEGIN_REJECTED", JSONObject().put("reason", "NOT_ARMED"))
-        if (RunMarkerService.protocolActive()) {
+        if (RunMarkerService.protocolActive(purpose)) {
           state = "INCOMPLETE"; failure = "NOT_ARMED_AT_RUN_START"; endReason = failure; changed(failure)
           warn("センサー診断が開始できませんでした。5条件マーカーは受付不可です。通常RUNは継続します。")
-          DiagnosticFeedback.emit(c, "SENSOR_STOPPED", "sensor-stopped", runId, session, JSONObject().put("reason", failure))
+          feedback(c, "SENSOR_STOPPED", "sensor-stopped", runId, session, JSONObject().put("reason", failure))
         } }
     }; return true }
     // Foreground desk collection, not a RUN and not a screen-OFF guarantee.
     if (action == "bench") {
       if (state in listOf("STARTING", "RECORDING", "CLOSING")) return false
       sensorsEnabled = true; position = "DESK"; state = "ARMED"; session = UUID.randomUUID().toString(); warning = ""; changed("DESK_ARMED")
-      LegacyMeasurementControl.post(c, handler) { begin(c.applicationContext, "bench-" + UUID.randomUUID(), "DESK", 60_000L) }; return true
+      LegacyMeasurementControl.postForPurpose(c, purpose, handler) post@{ begin(c.applicationContext, "bench-" + UUID.randomUUID(), "DESK", 60_000L) }; return true
     }
     if (action == "endRun") { val endingSession = session; handler.post { if (session == endingSession && runId == value) { audit("RUN_END", seal = true); finish("RUN_FINISH", true) } }; return true }
     if (action == "gpsEnded") { val endingSession = session; handler.post { if (session == endingSession && mode == "RUN" && runId == value) finish("GPS_DIAGNOSTIC_ENDED", true) }; return true }
@@ -197,7 +212,7 @@ internal object SensorDiagnostics : SensorEventListener {
     }
     return false
   }
-  private fun begin(c: Context, id: String, captureMode: String, limitMs: Long) {
+  @Synchronized private fun begin(c: Context, id: String, captureMode: String, limitMs: Long) {
     if (state != "ARMED" || id.isBlank()) return
     restoredSummary = null
     state = "STARTING"; context = c; runId = id; mode = captureMode; failure = ""; writerFailed = false; failNextWrite = false
@@ -208,6 +223,7 @@ internal object SensorDiagnostics : SensorEventListener {
     lastGpsMono = 0; gpsReversals = 0; maxClockRoundTrip = 0; sampleWritten = 0; maxWriteMs = 0.0
     maxEpochResidualMs = 0.0; maxAnchorUncertaintyMs = 0.0; cpuStarted = android.os.Process.getElapsedCpuTime(); maxSyncMs = 0.0; ticks = 0; storedBytes = 0
     timings.clear(); buffers.clear(); blockCounts.clear(); blockStarted.clear()
+    if (!SensorCaptureLease.acquire(purpose,session)) { failure="SENSOR_RESOURCE_BUSY";finish("SENSOR_RESOURCE_BUSY",false);return }
     manager = c.getSystemService(SensorManager::class.java)
     val sensors = listOf(1, 4).map { manager?.getDefaultSensor(it) }
     if (sensorsEnabled && sensors.any { it == null }) { failure = "SENSOR_MISSING"; finish("SENSOR_MISSING", false); return }
@@ -218,7 +234,7 @@ internal object SensorDiagnostics : SensorEventListener {
     val startingSession = session
     handler.postDelayed({ if (session == startingSession && state == "STARTING") finish("START_OR_FIRST_SAMPLE_TIMEOUT", false) }, 10_000)
     val file = File(root(c), "$session.sdiag")
-    val start = stamp().put("schema", 1).put("runId", id).put("mode", mode).put("position", position)
+    val start = stamp().apply { if(purpose!="running")put("activity",purpose) }.put("schema", 1).put("runId", id).put("mode", mode).put("position", position)
       .put("sensors", metadata).put("requestedHz", if (sensorsEnabled) 25 else 0).put("reportLatencyUs", if (sensorsEnabled) 1_000_000 else 0)
       .put("algorithmApplied", false).put("clockBasis", "ANDROID_ELAPSED_REALTIME_NANOS")
       .put("sensorsEnabled", sensorsEnabled)
@@ -226,12 +242,15 @@ internal object SensorDiagnostics : SensorEventListener {
     worker.execute {
       try {
         check(c.filesDir.usableSpace >= 100L * 1024 * 1024) { "LOW_STORAGE" }
-        log = SensorJournal(file, key(true)); log!!.json("START", start); log!!.sync(); storedBytes = file.length()
-        c.getSharedPreferences("sensor-diagnostic-v1", 0).edit().putString("last", file.name).apply()
+        log = SensorJournal(file, key(true),totalUsage={
+          listOf("sensor-diagnostic-v1","sensor-diagnostic-cycling-v1").sumOf { name -> File(c.noBackupFilesDir,name).listFiles()?.sumOf { it.length() } ?: 0L }
+        }); log!!.json("START", start); log!!.sync(); storedBytes = file.length()
+        c.getSharedPreferences(storageName, 0).edit().putString("last", file.name).apply()
         handler.post {
           if (state != "STARTING") { finish("START_CANCELLED", false); return@post }
           captureStarted = SystemClock.elapsedRealtime(); deadline = captureStarted + limitMs
           json("CAPTURE_BEGIN", stamp())
+          registeredAtNs=SystemClock.elapsedRealtimeNanos()
           for (sensor in if (sensorsEnabled) sensors else emptyList()) {
             timings[sensor!!.type] = SensorTiming()
             if (manager?.registerListener(this, sensor, 40_000, 1_000_000, handler) != true) {
@@ -271,12 +290,13 @@ internal object SensorDiagnostics : SensorEventListener {
   private fun json(kind: String, data: JSONObject) = offer(kind, data.toString().toByteArray(Charsets.UTF_8))
   override fun onSensorChanged(event: SensorEvent) {
     if (state !in listOf("STARTING", "RECORDING") || !registered || simulateNoSamples) return
+    if(event.timestamp < registeredAtNs)return
     val received = SystemClock.elapsedRealtimeNanos(); val type = event.sensor.type
     if (type == 1) lastAccelReceived = SystemClock.elapsedRealtime() else if (type == 4) lastGyroReceived = SystemClock.elapsedRealtime()
     if (readiness.receive(type, SystemClock.elapsedRealtime())) audit("FIRST_SENSOR_SAMPLE", JSONObject().put("sensorType", type))
     if (state == "STARTING" && readiness.ready()) {
       state = "RECORDING"; changed("ACTUAL_SAMPLES_CONFIRMED")
-      if (mode == "RUN") context?.let { DiagnosticFeedback.emit(it, "SENSOR_STARTED", "sensor-started", runId, session) }
+      if (mode == "RUN") context?.let { feedback(it, "SENSOR_STARTED", "sensor-started", runId, session) }
     }
     timings[type]?.observe(event.timestamp, received)
     val buffer = buffers.getOrPut(type) { ByteArrayOutputStream() }
@@ -317,9 +337,10 @@ internal object SensorDiagnostics : SensorEventListener {
     initialize(c) // A cold headless GPS callback must also expose lost ARMED/RECORDING state.
     if (state !in listOf("STARTING", "RECORDING")) return
     val received = SystemClock.elapsedRealtimeNanos()
+    val gpsSession=session
     // The bridge never blocks normal GPS ingestion waiting for the diagnostic actor.
     handler.post {
-      if (state != "RECORDING") return@post
+      if (state != "RECORDING" || session!=gpsSession) return@post
       try {
         val data = JSONObject(payload); if (data.getString("runId") != runId) return@post
         val mono = data.optString("fixElapsedNs").toLongOrNull()
@@ -346,8 +367,9 @@ internal object SensorDiagnostics : SensorEventListener {
     if (!allowed(c)) return
     if (state != "RECORDING" || mode != "RUN") { audit("LABEL_REJECTED", JSONObject().put("reason", "SENSOR_NOT_RECORDING")); return }
     val copy = JSONObject(data.toString())
+    val labelSession=session
     handler.post {
-      if (state != "RECORDING" || labelCount >= conditions.size * 2) { audit("LABEL_REJECTED", JSONObject().put("reason", "STATE_CHANGED_OR_COMPLETE")); return@post }
+      if (session!=labelSession || state != "RECORDING" || labelCount >= conditions.size * 2) { audit("LABEL_REJECTED", JSONObject().put("reason", "STATE_CHANGED_OR_COMPLETE")); return@post }
       val trial = labelCount / 2
       copy.put("trial", trial + 1).put("condition", conditions[trial]).put("boundary", if (labelCount % 2 == 0) "BEGIN" else "END")
         .put("physicalTruth", "USER_REPORTED_WITH_REACTION_AND_BLUETOOTH_UNCERTAINTY")
@@ -359,7 +381,7 @@ internal object SensorDiagnostics : SensorEventListener {
       if (state in listOf("SEALED", "INCOMPLETE", "UNAVAILABLE")) {
         val copy = SensorSavedState.snapshot(stored, SystemClock.elapsedRealtime(), System.currentTimeMillis())
           .put("warning", warning).put("failure", failure).put("endReason", endReason)
-          .put("auditFailure", DiagnosticAudit.failure).put("auditEventsWritten", DiagnosticAudit.written)
+          .put("auditFailure", auditStore.failure).put("auditEventsWritten", auditStore.written)
         return copy
       }
     }
@@ -369,7 +391,7 @@ internal object SensorDiagnostics : SensorEventListener {
     .put("gpsDiagnosticState", gpsStatus).put("sampleConfirmed", readiness.ready())
     .put("accelLastReceivedAgoMs", readiness.age(1, SystemClock.elapsedRealtime()) ?: JSONObject.NULL)
     .put("gyroLastReceivedAgoMs", readiness.age(4, SystemClock.elapsedRealtime()) ?: JSONObject.NULL)
-    .put("auditFailure", DiagnosticAudit.failure).put("auditEventsWritten", DiagnosticAudit.written).put("auditMaxWriteMs", DiagnosticAudit.maxWriteMs)
+    .put("auditFailure", auditStore.failure).put("auditEventsWritten", auditStore.written).put("auditMaxWriteMs", auditStore.maxWriteMs)
     .put("position", position).put("failure", failure).put("sensorsEnabled", sensorsEnabled).put("requestedHz", if (sensorsEnabled) 25 else 0).put("gpsLinks", gpsCount)
     .put("missingGpsClock", missingGpsClock).put("gpsTimestampReversals", gpsReversals)
     .put("maxSerializeToBridgeMs", maxClockRoundTrip / 1e6).put("labelBoundaries", labelCount)
@@ -398,13 +420,14 @@ internal object SensorDiagnostics : SensorEventListener {
       .put("temperatureDeciC", if (intent?.hasExtra(BatteryManager.EXTRA_TEMPERATURE) == true) intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) else JSONObject.NULL)
       .put("plugged", if (intent?.hasExtra(BatteryManager.EXTRA_PLUGGED) == true) intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) else JSONObject.NULL)
   }
-  private fun finish(reason: String, complete: Boolean) {
+  @Synchronized private fun finish(reason: String, complete: Boolean) {
     if (state !in listOf("STARTING", "RECORDING")) return
+    val finishingSession=session
     state = "CLOSING"; endReason = reason; registered = false; manager?.unregisterListener(this); handler.removeCallbacks(tick)
     changed(reason)
     if (mode == "RUN" && reason != "RUN_FINISH") {
       warn("センサー診断が終了しました（" + reason + "）。5条件マーカーは受付不可です。通常RUNは継続します。")
-      context?.let { DiagnosticFeedback.emit(it, "SENSOR_STOPPED", "sensor-stopped", runId, session, JSONObject().put("reason", reason)) }
+      context?.let { feedback(it, "SENSOR_STOPPED", "sensor-stopped", runId, session, JSONObject().put("reason", reason)) }
     }
     for (type in listOf(1, 4)) flush(type)
     val final = snapshot().put("reason", reason).put("complete", complete && missingGpsClock == 0L)
@@ -422,19 +445,20 @@ internal object SensorDiagnostics : SensorEventListener {
         } catch (_: Exception) { try { log?.close() } catch (_: Exception) { }; log = null }
         // Keep CLOSING until the actor applies the entire completion. A new arm
         // cannot interleave between state, cached counts and durable checkpoint.
-        handler.post {
+        handler.post { synchronized(this@SensorDiagnosticEngine) {
+          SensorCaptureLease.release(purpose,finishingSession)
           state = if (sealed) "SEALED" else "INCOMPLETE"
           cached = final.put("state", state).put("displayState", if (sealed) "STOPPED" else "FAILED").toString()
           changed(if (sealed) "SENSOR_SEALED" else "SENSOR_FAILED", final)
           audit("SENSOR_END", JSONObject().put("reason", reason).put("complete", sealed), true)
-        }
+        } }
       } } catch (_: java.util.concurrent.RejectedExecutionException) { handler.postDelayed({ seal() }, 50) }
     }
     seal()
   }
   fun read(c: Context): String {
     check(allowed(c)); check(state !in listOf("STARTING", "RECORDING", "CLOSING")) { "BUSY" }
-    val name = c.getSharedPreferences("sensor-diagnostic-v1", 0).getString("last", "") ?: ""
+    val name = c.getSharedPreferences(storageName, 0).getString("last", "") ?: ""
     check(name.matches(Regex("[0-9a-f-]{36}\\.sdiag"))) { "NO_RECORD" }
     val verified = SensorJournal.verify(File(root(c), name), key(false))
     val recordedRun = verified.getJSONArray("events").getJSONObject(0).getJSONObject("data").optString("runId")
