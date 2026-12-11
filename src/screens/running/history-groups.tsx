@@ -10,7 +10,7 @@ import type { HistoryGroup, summarizeGroup } from '@/domain/history-groups';
 import type { RunHistoryItem } from '@/types/run';
 import { HistoryGroupCard } from '@/components/history-group-card';
 export default function HistoryGroups() {
-  const {service:RunService,groups:Groups,kind}=useActivityRuntime();
+  const {service:RunService,groups:Groups,kind,transfer}=useActivityRuntime();
   const [rows,setRows]=useState<RunHistoryItem[]>([]),[groups,setGroups]=useState<HistoryGroup[]>([]),[selected,setSelected]=useState<string[]>([]);
   const [preview,setPreview]=useState<ReturnType<typeof summarizeGroup>|null>(null),[continuous,setContinuous]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const load=useCallback(async()=>{try{const [r,g]=await Promise.all([RunService.getHistoryPage(1000),Groups.get()]);setRows(r);setGroups(g);setError('');}catch(e){setError(String(e));}},[Groups,RunService]);
@@ -23,7 +23,7 @@ export default function HistoryGroups() {
     ListHeaderComponent={<>
       {button('‹ 履歴へ戻る',()=>router.replace(activityRoute(kind,'history')))}
       <Text style={{color:'#F5F2EB',fontSize:25}}>表示グループを作成・解除</Text>
-      <Text style={{color:'#A6A7A9',lineHeight:24}}>元RUNは変更しません。隣接END→STARTは固定で0〜300秒。GPS不良時は補間を保留します。グループ設定はBackupに含み、クラウドRUN同期には含みません。</Text>
+      <Text style={{color:'#A6A7A9',lineHeight:24}}>元RUNは変更しません。隣接END→STARTは固定で0〜300秒。GPS不良時は補間を保留します。{kind==='cycling'&&!transfer.available?'サイクリング用Backupは準備中です。グループ設定は端末内に保持し、クラウドRUN同期には含みません。':'グループ設定はBackupに含み、クラウドRUN同期には含みません。'}</Text>
       {groups.map(g=><View key={g.id} style={{marginVertical:14}}><Text style={{color:'#F5F2EB'}}>グループ · {g.memberIds.length} RUN</Text>
         {button('内訳・補間を確認',()=>void work(async()=>setPreview(await Groups.preview(g.memberIds,g.continuous))))}
         {g.memberIds.map((id,i)=><View key={id}>{button(`元RUN ${i+1}の詳細`,()=>router.push(activityRoute(kind,'run-detail',{id})))}</View>)}
