@@ -12,7 +12,7 @@ internal class ActivityNoiseControl(private val context:Context,private val visi
   fun control(action:String,runId:String,purpose:String):String {
     return LegacyMeasurementControl.forPurpose(context, purpose, "OTHER_MEASUREMENT") { controlState ->
       // A previous sport's bounded microphone outro may outlive its owner.
-      val resourcePurpose=if(NoiseState.measurementRunId.startsWith("cycling:")) "cycling" else "running"
+      val resourcePurpose=NoiseState.measurementPurpose
       if(NoiseState.running && resourcePurpose != purpose && action != "start") return@forPurpose "OTHER_MEASUREMENT"
       val binding=controlState.optJSONObject("binding")
       if (purpose == "cycling" && action == "preview" && binding != null) return@forPurpose "MEASUREMENT_ACTIVE"

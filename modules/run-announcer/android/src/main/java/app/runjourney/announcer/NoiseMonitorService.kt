@@ -11,6 +11,7 @@ import org.json.JSONObject
 
 internal object NoiseState {
   @Volatile var measurementRunId = ""
+  @Volatile var measurementPurpose = "running"
   @Volatile var running = false
   @Volatile var gain = 1f
   @Volatile var dbfs = -90.0
@@ -30,7 +31,7 @@ internal object NoiseState {
   @Volatile var startedAt = 0L
   fun snapshot(context: Context): JSONObject {
     val manager = context.getSystemService(AudioManager::class.java)
-    return JSONObject().put("measurementRunId", measurementRunId).put("running", running).put("routeKnown", outputType != 0).put("status", status).put("gain", gain)
+    return JSONObject().put("measurementRunId", measurementRunId).put("measurementPurpose",measurementPurpose).put("running", running).put("routeKnown", outputType != 0).put("status", status).put("gain", gain)
       .put("configured", context.getSharedPreferences(RunAnnouncerService.PREFS, 0).getBoolean("noiseConfigured", false))
       .put("microphoneGranted", context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
       .put("dbfs", dbfs).put("baselineDbfs", baseline).put("inputType", inputType).put("outputType", outputType)
@@ -83,6 +84,7 @@ class NoiseMonitorService : Service() {
       stopSelf(); return START_NOT_STICKY
     }
     if (intent?.action == "FINISH") { handler.removeCallbacks(expiry); handler.postDelayed(expiry, 40000); return START_NOT_STICKY }
+    val purpose=intent?.getStringExtra("activityNoisePurpose") ?: "running"
     if (worker != null && capture) {
       // A new RUN can start during the previous RUN's 40-second finish lease.
       // Renew it instead of letting that old expiry stop the new RUN's mic.
@@ -93,11 +95,12 @@ class NoiseMonitorService : Service() {
       if (nextRunId != runId) {
         runId=nextRunId
         synchronized(NoiseState) {
-          NoiseState.measurementRunId=runId; NoiseState.validMeasurementMs=0
+          NoiseState.measurementRunId=runId; NoiseState.measurementPurpose=purpose; NoiseState.validMeasurementMs=0
           NoiseState.samples=0; NoiseState.sumDbfs=0.0; NoiseState.minDbfs=0.0; NoiseState.maxDbfs=-90.0
           NoiseState.screenOffSamples=0; NoiseState.startedAt=System.currentTimeMillis()
         }
       }
+      NoiseState.measurementPurpose=purpose
       NoiseState.audit(this,"LEASE_RENEWED",runId)
       handler.postDelayed(expiry,(intent?.getLongExtra("leaseMs",21600000) ?: 21600000).coerceIn(10000,21600000))
       return START_NOT_STICKY
@@ -115,6 +118,7 @@ class NoiseMonitorService : Service() {
         .setContentTitle("RunJourney 騒音レベル測定中").setContentText("音声は保存しません。音量は端末の設定が上限です。")
         .addAction(Notification.Action.Builder(null, "測定を停止", stop).build()).setOngoing(true).build())
       NoiseState.measurementRunId = runId
+      NoiseState.measurementPurpose = purpose
       NoiseState.validMeasurementMs = 0
       NoiseState.samples = 0; NoiseState.sumDbfs = 0.0; NoiseState.minDbfs = 0.0; NoiseState.maxDbfs = -90.0; NoiseState.screenOffSamples = 0; NoiseState.startedAt = System.currentTimeMillis()
       capture = true

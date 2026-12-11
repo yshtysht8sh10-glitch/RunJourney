@@ -18,7 +18,7 @@ class ActivityNoiseControlTest {
  private lateinit var binding:JSONObject
  @Before fun setup(){
   java.io.File(context.noBackupFilesDir,"measurement-ownership-v1").deleteRecursively()
-  NoiseState.running=false;NoiseState.measurementRunId="";NoiseState.status="OFF"
+  NoiseState.running=false;NoiseState.measurementRunId="";NoiseState.measurementPurpose="running";NoiseState.status="OFF"
   context.getSharedPreferences(RunAnnouncerService.PREFS,0).edit().clear().commit()
   ownership=MeasurementOwnership(context,directorySync={},atomicReplace={source,target->
    java.nio.file.Files.move(source.toPath(),target.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING);Unit})
@@ -37,7 +37,7 @@ class ActivityNoiseControlTest {
  }
  @Test fun idleOutroRemainsOwnedAndTheNotificationStillOffersAnExplicitMicrophoneStop(){
   ownership.command("stop",binding.toString());ownership.command("finish",binding.toString())
-  NoiseState.running=true;NoiseState.measurementRunId="cycling:same-id"
+  NoiseState.running=true;NoiseState.measurementRunId="cycling:same-id";NoiseState.measurementPurpose="cycling"
   val control=ActivityNoiseControl(context){true};val prefs=context.getSharedPreferences(RunAnnouncerService.PREFS,0)
   val before=prefs.all.toMap()
   assertEquals("OTHER_MEASUREMENT",control.control("pause","","running"));assertEquals(before,prefs.all)
@@ -47,4 +47,15 @@ class ActivityNoiseControlTest {
    assertTrue(prefs.getBoolean("noiseUserStopped",false))
   }finally{controller.destroy();NoiseState.running=false;NoiseState.measurementRunId=""}
  }
+ @Test fun cyclingPreviewHasExplicitResourcePurposeSoOffAndPauseCannotBeMisclassifiedAsRunning(){
+  ownership.command("stop",binding.toString());ownership.command("finish",binding.toString())
+  NoiseState.running=true;NoiseState.measurementRunId="preview";NoiseState.measurementPurpose="cycling"
+  val control=ActivityNoiseControl(context){true}
+  assertEquals("OTHER_MEASUREMENT",control.control("pause","","running"))
+  assertEquals("PAUSED",control.control("pause","","cycling"))
+  assertEquals("OFF",control.control("stop","","cycling"))
+  assertTrue(context.getSharedPreferences(RunAnnouncerService.PREFS,0).getBoolean("noiseUserStopped",false))
+  NoiseState.running=false;NoiseState.measurementPurpose="running"
+ }
+
 }
