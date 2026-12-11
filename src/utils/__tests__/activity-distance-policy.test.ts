@@ -18,7 +18,7 @@ test('destinations and capabilities are immutable, allowlisted and reject generi
   expect(() => measurementProfile('../runjourney.sqlite' as ActivityKind)).toThrow();
   expect(GENERIC_PROFILE.databaseName).toBeNull();
   expect(Object.values(GENERIC_PROFILE.features)).toEqual([false, false, false, false, false]);
-  expect(CYCLING_PROFILE.features.pace).toBe(false);
+  expect(CYCLING_PROFILE.features.pace).toBe(true);
   expect(CYCLING_PROFILE.features.cloudSync).toBe(false);
   expect(Object.isFrozen(CYCLING_PROFILE.distance)).toBe(true);
 });
