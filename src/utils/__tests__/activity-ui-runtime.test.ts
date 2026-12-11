@@ -93,9 +93,9 @@ test('shared measurement keeps Cycling speed and routes saved record to its own 
  expect(router.replace).toHaveBeenCalledWith({pathname:'/cycling/run-summary',params:{id:'same-id'}});
 });
 
-test('shared detail publishes Cycling analysis/edit/trash while transfer remains unavailable',async()=>{
+test('shared detail publishes Cycling analysis/edit/trash and transfer',async()=>{
  await mount(Detail);const text=JSON.stringify(tree!.toJSON());expect(text).toContain('走行分析');
- expect(text).not.toContain('Analysis Markdown');expect(text).toContain('ごみ箱へ移動');
+ expect(text).toContain('Analysis Markdown');expect(text).toContain('ごみ箱へ移動');
 });
 
 test('failed Cycling map setting write preserves aggregate and reports failure',async()=>{
