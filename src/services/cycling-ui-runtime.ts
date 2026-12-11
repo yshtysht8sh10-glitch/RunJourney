@@ -17,9 +17,8 @@ export const CYCLING_UI_RUNTIME:ActivityUiRuntime=Object.freeze({kind:'cycling',
  service:CyclingService,repository:CyclingRepository.repository,
  historyDisplay:createHistoryDisplaySettings(CyclingActivitySettings.storage,'@runjourney/cycling/history-time-display/v1'),
  groups:createHistoryGroupsRepository(CyclingActivitySettings.storage,cyclingDatabase,CyclingRepository.repository,CYCLING_PROFILE.distance),
- // Existing v39 functionality only during M1; F3 publishes the remaining
- // history actions after commonality has been technically accepted.
- richHistory:false,
+ // Shared history actions use only this runtime's fixed store and routes.
+ richHistory:true,
  runSettings:CyclingActivitySettings.run,mapSettings:createRouteMapSettings(CyclingActivitySettings.storage),
  paceSettings:CyclingActivitySettings.pace,clockSettings:CyclingActivitySettings.clock,finishSettings:CyclingActivitySettings.finish,
  cueSettings:CyclingActivitySettings.cues,warningSettings:CyclingActivitySettings.warning,recoverySettings:createRecoverySettings(CyclingActivitySettings.storage),

@@ -36,7 +36,7 @@ export default function RunDetail() {
   return summary.pointCount>2048 ? <NativeRunPages summary={summary}/> : <LegacyRunDetail/>;
 }
 function LegacyRunDetail() {
-  const {repository:RunRepository,profile,kind,transfer}=useActivityRuntime();
+  const {repository:RunRepository,profile,kind,transfer,ui}=useActivityRuntime();
   const {exportAnalysis}=transfer;
   const { id } = useLocalSearchParams<{ id: string }>();
   const [run, setRun] = useState<RunRecord | null>(null);
@@ -102,7 +102,7 @@ function LegacyRunDetail() {
         catch (err) { Alert.alert('Exportできませんでした', String(err)); }
         finally { setBusy(false); }
       }}><Text style={styles.text}>Analysis MarkdownをExport</Text></Pressable>}
-      {isStandaloneTest() && <Pressable accessibilityRole="button" onPress={() => router.push(activityRoute(kind,'diagnostics',{id:run.id}))} style={styles.button}><Text style={styles.text}>この記録のDiagnostics</Text></Pressable>}
+      {isStandaloneTest() && ui.diagnostics && <Pressable accessibilityRole="button" onPress={() => router.push(activityRoute(kind,'diagnostics',{id:run.id}))} style={styles.button}><Text style={styles.text}>この記録のDiagnostics</Text></Pressable>}
       <Text style={styles.title}>管理操作</Text>
       <Pressable testID="move-to-trash" accessibilityRole="button" disabled={busy} onPress={trash} style={[styles.destructive, busy && styles.disabled]}><Text style={styles.text}>ごみ箱へ移動</Text></Pressable>
     </>}
