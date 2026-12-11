@@ -24,11 +24,11 @@ internal class ActivityNoiseControl(private val context:Context,private val visi
         preferences.edit().putBoolean("noiseUserStopped", false).putBoolean("noiseConfigured", true).apply(); "READY"
       } else if (action == "pause") {
         // A lifecycle/voice pause must not impersonate the user's microphone STOP.
-        NoiseState.controlToken=null;if(!NoiseState.running)NoiseState.status="STOPPED"
+        synchronized(NoiseState){NoiseState.controlToken=null;if(!NoiseState.running)NoiseState.status="STOPPED"}
         context.stopService(Intent(context, NoiseMonitorService::class.java)); "PAUSED"
       } else if (action == "stop") {
         preferences.edit().putBoolean("noiseUserStopped", true).putBoolean("noiseConfigured", false).apply()
-        NoiseState.controlToken=null;if(!NoiseState.running)NoiseState.status="STOPPED"
+        synchronized(NoiseState){NoiseState.controlToken=null;if(!NoiseState.running)NoiseState.status="STOPPED"}
         context.stopService(Intent(context, NoiseMonitorService::class.java)); "OFF"
       } else if (action == "finish") {
         // Only shorten an already-running lease; never start a microphone from background.
@@ -38,11 +38,11 @@ internal class ActivityNoiseControl(private val context:Context,private val visi
       else if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) "PERMISSION_DENIED"
       else if (!visible()) "VISIBLE_ACTIVITY_REQUIRED"
       else {
-       val previousToken=NoiseState.controlToken;val previousPurpose=NoiseState.measurementPurpose;val previousStatus=NoiseState.status
+       val previous=synchronized(NoiseState){Triple(NoiseState.controlToken,NoiseState.measurementPurpose,NoiseState.status)}
        val token=java.util.UUID.randomUUID().toString()
        try {
         // Reserve before asynchronous Service delivery, even before the first PCM frame.
-        NoiseState.controlToken=token;NoiseState.measurementPurpose=purpose;NoiseState.status = "STARTING"
+        synchronized(NoiseState){NoiseState.controlToken=token;NoiseState.measurementPurpose=purpose;NoiseState.status = "STARTING"}
         if (action == "preview") preferences.edit().putBoolean("noiseUserStopped", false).apply()
         val intent = Intent(context, NoiseMonitorService::class.java).putExtra("runId", runId)
           .putExtra("leaseMs", if (action == "preview") 20000L else 21600000L)
@@ -55,7 +55,7 @@ internal class ActivityNoiseControl(private val context:Context,private val visi
         }, 2500)
         "STARTING"
        } catch (_: Exception) {
-        if(NoiseState.controlToken==token){NoiseState.controlToken=if(NoiseState.running)previousToken else null;NoiseState.measurementPurpose=previousPurpose;NoiseState.status=if(NoiseState.running)previousStatus else "START_RESTRICTED"}
+        synchronized(NoiseState){if(NoiseState.controlToken==token){NoiseState.controlToken=if(NoiseState.running)previous.first else null;NoiseState.measurementPurpose=previous.second;NoiseState.status=if(NoiseState.running)previous.third else "START_RESTRICTED"}}
         NoiseState.audit(context, "START_RESTRICTED", runId); "START_RESTRICTED"
        }
       }

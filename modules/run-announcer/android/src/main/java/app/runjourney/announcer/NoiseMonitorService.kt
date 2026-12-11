@@ -69,7 +69,7 @@ class NoiseMonitorService : Service() {
     // not a Running settings command. It remains usable after a sport changes.
     if (intent?.action == "STOP") {
       getSharedPreferences(RunAnnouncerService.PREFS,0).edit().putBoolean("noiseUserStopped",true).apply()
-      NoiseState.controlToken=null;NoiseState.status="STOPPED"
+      synchronized(NoiseState){NoiseState.controlToken=null;NoiseState.status="STOPPED"}
       stopSelf();return START_NOT_STICKY
     }
     var admitted = false
@@ -82,7 +82,7 @@ class NoiseMonitorService : Service() {
     // foreground deadline. Never stop an existing other-purpose service.
     if(!admitted){
       val token=intent?.getStringExtra("noiseControlToken")
-      if(token!=null && NoiseState.controlToken==token){NoiseState.controlToken=null;if(!NoiseState.running)NoiseState.status="START_CANCELLED"}
+      synchronized(NoiseState){if(token!=null && NoiseState.controlToken==token){NoiseState.controlToken=null;if(!NoiseState.running)NoiseState.status="START_CANCELLED"}}
       if(!acceptedControlStart)stopSelf(startId)
     }
     return result
