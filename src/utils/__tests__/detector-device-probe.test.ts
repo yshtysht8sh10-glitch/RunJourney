@@ -1,6 +1,7 @@
-import { runDetectorDeviceProbe } from '@/services/detector-device-probe';
-import { journalDecode } from '@/domain/detector-journal';
-import { DetectorJournal } from '@/services/detector-journal';
+import {CYCLING_PROFILE,RUNNING_PROFILE} from '@/domain/measurement-profile';
+import { runDetectorDeviceProbe,createDetectorDeviceRunner } from '@/services/detector-device-probe';
+import { journalDecode,createDetectorJournalReplay } from '@/domain/detector-journal';
+import { DetectorJournal,DetectorJournalRecorder } from '@/services/detector-journal';
 import { AppState, Platform } from 'react-native';
 let mockOffset=0;
 let mockRecords:string[]=[],mockSealed=false;let mockPulse:(()=>void)|undefined;let mockClockStarted=false;
@@ -51,4 +52,15 @@ test('normal timed capture completion is not a transport failure',async()=>{
  expect(r.sealState).toBe('SEALED');
  expect(r.replay).toMatchObject({complete:true,inputs:1,mismatches:[]});
  expect(r.processed).toBe(240);
+});
+
+test('one synthetic runner records and replays Cycling high-speed input with the fixed activity policy',async()=>{
+ const records:string[]=[];
+ const recorder=new DetectorJournalRecorder({open:async()=>'synthetic-cycling',offer:text=>{records.push(text);return true;},stop:()=>{}},()=>true);
+ await recorder.arm('unit');const on=createDetectorDeviceRunner(recorder,CYCLING_PROFILE.distance,()=>15);
+ for(let i=0;i<60;i++)on.step();on.finish();
+ const own=createDetectorJournalReplay(CYCLING_PROFILE.distance),wrong=createDetectorJournalReplay(RUNNING_PROFILE.distance);
+ for(const text of records){const row=journalDecode(text);own.push(row);wrong.push(row);}
+ expect(own.finish()).toMatchObject({complete:true,inputs:60,evaluations:60,mismatches:[]});
+ expect(wrong.finish().mismatches.length).toBeGreaterThan(0);
 });

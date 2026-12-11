@@ -1,3 +1,4 @@
+import {RUNNING_PROFILE,type DistancePolicy} from '@/domain/measurement-profile';
 import { AppState } from 'react-native';
 import { DetectorJournalRecorder, DetectorJournal, detectorJournalAllowed, detectorJournalNative, replayLocalDetectorJournal } from './detector-journal';
 import { RunRepository } from '../repositories/run-repository';
@@ -11,14 +12,17 @@ import type { ActiveRun } from '../types/run';
 let busy=false;
 const pause=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
 const summary=(values:number[])=>{const s=[...values].sort((a,b)=>a-b);return {count:s.length,p50:s[Math.max(0,Math.ceil(s.length*.5)-1)]??null,p95:s[Math.max(0,Math.ceil(s.length*.95)-1)]??null,max:s.at(-1)??null};};
-export function createDetectorDeviceRunner(recorder:DetectorJournalRecorder) {
+const defaultProbeSpeed=(i:number)=>i%60>=30&&i%60<42?0:3.2;
+/** Memory-only synthetic input generator shared by activity-specific probe ports.
+ * Defaults preserve the existing Running fixture and never create a user RUN. */
+export function createDetectorDeviceRunner(recorder:DetectorJournalRecorder,policy:DistancePolicy=RUNNING_PROFILE.distance,speedAt:(step:number)=>number=defaultProbeSpeed) {
  const start=1800000000000;
  let run:ActiveRun={id:'DEVICE-SYNTHETIC-NOT-A-RUN',startedAt:new Date(start).toISOString(),createdAt:'',updatedAt:'',points:[],events:[],distanceMeters:0,features:{autoStop:true,break:true},diagnostics:{entries:[],counts:{},processed:0}};
  const observations=new GpsObservationSession(undefined,undefined);recorder.begin(run);
  let meters=0;let steps=0;const costs:number[]=[];
  return {
   step(appState='active'){
-   const before=performance.now(),i=steps++,speed=i%60>=30&&i%60<42?0:3.2;meters+=speed;
+   const before=performance.now(),i=steps++,speed=speedAt(i);meters+=speed;
    const at=start+i*1000;
    const raws:RawLocationObservation[]=[{timestamp:at,receivedAt:at+15,latitude:meters/6371000*180/Math.PI,longitude:0,speed,accuracy:5}];
    recorder.input(run,raws,appState);const admissions:ObservationAdmission[]=[];
@@ -26,8 +30,8 @@ export function createDetectorDeviceRunner(recorder:DetectorJournalRecorder) {
    if(recorder.recording)recorder.admission(admissions);
    run={...run,diagnostics:{...run.diagnostics!,counts}};
    const points=[];
-   for(const input of incoming){run=detectStop(run,input.point,'live-observation',input.window);recorder.output(input,run);if(input.persist)points.push(input.point);}
-   run={...run,points:[...run.points,...points]};run.distanceMeters=effectiveDistance(run);recorder.batchEnd(run);
+   for(const input of incoming){run=detectStop(run,input.point,'live-observation',input.window,policy.maxSpeedMetersPerSecond);recorder.output(input,run);if(input.persist)points.push(input.point);}
+   run={...run,points:[...run.points,...points]};run.distanceMeters=effectiveDistance(run,policy);recorder.batchEnd(run);
    costs.push(performance.now()-before);
   },
   finish(){recorder.end({...run,endedAt:new Date(start+steps*1000).toISOString()});return {steps,processingMs:summary(costs),digest:hashText(journalEncode({state:detectorSnapshot(run),points:run.points,distanceMeters:run.distanceMeters})),transitions:run.events?.length??0,persistedPoints:run.points.length};}
