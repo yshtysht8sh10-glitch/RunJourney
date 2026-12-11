@@ -7,14 +7,11 @@ import {cyclingDatabase} from '@/repositories/cycling-database';
 import {createHistoryDisplaySettings} from '@/repositories/history-display';
 import {createHistoryGroupsRepository} from '@/repositories/history-groups';
 import {createRouteMapSettings} from '@/repositories/route-map-settings';
-import {createVoiceSettings} from '@/repositories/voice-settings';
-import {DEFAULT_VOICE_ITEMS} from '@/utils/voice-format';
 import {createRecoverySettings} from '@/repositories/recovery-settings';
-import {CyclingGoalCues,CyclingServiceVoice,CyclingAdaptiveAudio} from './cycling-voice';
+import {CyclingGoalCues,CyclingServiceVoice,CyclingAdaptiveAudio,CyclingVoicePreferences} from './cycling-voice';
 import {createRunExport} from './run-export';
 import {createPagedRunExport} from './paged-export';
 
-const preferences=createVoiceSettings(CyclingActivitySettings.storage,{...DEFAULT_VOICE_ITEMS,speed:CYCLING_PROFILE.voice.defaultSpeed});
 
 export const CYCLING_UI_RUNTIME:ActivityUiRuntime=Object.freeze({kind:'cycling',profile:CYCLING_PROFILE,
  service:CyclingService,repository:CyclingRepository.repository,
@@ -32,7 +29,6 @@ export const CYCLING_UI_RUNTIME:ActivityUiRuntime=Object.freeze({kind:'cycling',
  // Remote namespace/rules and approval belong to F6. No fallback to Running.
  sync:Object.freeze({available:false,queue:async()=>{throw Error('サイクリング同期は未接続です');},client:()=>{throw Error('サイクリング同期は未接続です');}}),
  diagnostics:null,
- voicePreferences:{...preferences,setEnabled:(enabled:boolean)=>preferences.saveEnabled(enabled),
-  test:async()=>{throw Error('サイクリングの試聴は機能展開後に提供します');}},
- ui:Object.freeze({goals:false,pace:false,diagnostics:false,advancedSettings:false,speed:true}),
+ voicePreferences:CyclingVoicePreferences,
+ ui:Object.freeze({goals:true,pace:true,diagnostics:false,advancedSettings:true,speed:true}),
 });

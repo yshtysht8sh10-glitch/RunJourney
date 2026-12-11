@@ -91,7 +91,7 @@ const RunService = {
     const finishGoal = await serviceFinishSettingsPort.get();
     // Guidance must never prevent START if its preferences are unavailable.
     let paceWorkout: ActiveRun['paceWorkout'];
-    try { paceWorkout = createPaceWorkout(await servicePaceSettingsPort.get(), Date.parse(now)); }
+    try { paceWorkout = createPaceWorkout(await servicePaceSettingsPort.get(), Date.parse(now),dependencies.profile.pace); }
     catch (error) { console.warn('Pace settings unavailable', error); }
     let active: ActiveRun = {
       id: pendingOwner?.sessionId ?? Crypto.randomUUID(),

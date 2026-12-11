@@ -3,7 +3,7 @@ import { analyzePoints } from '../utils/pace-analysis';
 import { inferMovement, usableObservation } from '../utils/movement-inference';
 import { stateOf, timeModel } from '../utils/run-model';
 import { spokenDuration, savingsSeconds } from './voice-guidance';
-import type { DistancePolicy } from './measurement-profile';
+import {RUNNING_PACE_POLICY,type PaceValidationPolicy,type DistancePolicy} from './measurement-profile';
 
 export type PaceStatus = 'FAST' | 'ON_TARGET' | 'SLOW' | 'UNKNOWN';
 export type PaceSegment = {
@@ -24,27 +24,27 @@ export const DEFAULT_PACE_SETTINGS: PaceSettings = {
 };
 export const targetTimeSeconds = (distanceKm: number, paceSecPerKm: number) => distanceKm * paceSecPerKm;
 export const targetPaceSeconds = (distanceKm: number, seconds: number) => seconds / distanceKm;
-export function validPaceSettings(value: unknown): value is PaceSettings {
+export function validPaceSettings(value: unknown, pacePolicy: PaceValidationPolicy = RUNNING_PACE_POLICY): value is PaceSettings {
   const s = value as PaceSettings | null;
   return !!s && typeof s.enabled === 'boolean' && typeof s.voice === 'boolean'
-    && finiteRange(s.distanceKm, 0.1, 200) && finiteRange(s.paceSecPerKm, 120, 1800)
+    && finiteRange(s.distanceKm, 0.1, 200) && finiteRange(s.paceSecPerKm, pacePolicy.minSecPerKm, pacePolicy.maxSecPerKm)
     && finiteRange(s.toleranceSecPerKm, 0, 120) && finiteRange(s.voiceIntervalSec, 60, 600)
     && targetTimeSeconds(s.distanceKm, s.paceSecPerKm) <= 48 * 3600;
 }
 function finiteRange(n: number, min: number, max: number) { return Number.isFinite(n) && n >= min && n <= max; }
-export function validWorkout(value: unknown): value is PaceWorkout {
+export function validWorkout(value: unknown, pacePolicy: PaceValidationPolicy = RUNNING_PACE_POLICY): value is PaceWorkout {
   const w = value as PaceWorkout | null;
   return !!w && typeof w.id === 'string' && w.id.length > 0 && w.id.length <= 100
     && Array.isArray(w.segments) && w.segments.length > 0 && w.segments.length <= 32
     && new Set(w.segments.map(s => s?.id)).size === w.segments.length
     && w.segments.every(s => s && typeof s.id === 'string' && s.id.length > 0 && s.id.length <= 100
       && ['warmup', 'steady', 'cooldown'].includes(s.kind)
-      && finiteRange(s.targetPaceSecPerKm, 120, 1800) && finiteRange(s.toleranceSecPerKm, 0, 120)
+      && finiteRange(s.targetPaceSecPerKm, pacePolicy.minSecPerKm, pacePolicy.maxSecPerKm) && finiteRange(s.toleranceSecPerKm, 0, 120)
       && (s.target?.type === 'distance' ? finiteRange(s.target.meters, 100, 200_000)
         : s.target?.type === 'duration' && finiteRange(s.target.seconds, 30, 48 * 3600)));
 }
-export function steadyWorkout(settings: PaceSettings): PaceWorkout {
-  if (!validPaceSettings(settings)) throw new Error('ペース走の設定値を確認してください');
+export function steadyWorkout(settings: PaceSettings, pacePolicy: PaceValidationPolicy = RUNNING_PACE_POLICY): PaceWorkout {
+  if (!validPaceSettings(settings, pacePolicy)) throw new Error('ペース走の設定値を確認してください');
   return { id: 'steady-v1', segments: [{ id: 'steady-1', kind: 'steady',
     targetPaceSecPerKm: settings.paceSecPerKm, toleranceSecPerKm: settings.toleranceSecPerKm,
     target: { type: 'distance', meters: settings.distanceKm * 1000 } }] };
@@ -87,18 +87,18 @@ export function paceAnnouncementMessage(sample: PaceAnnouncementSample, previous
     : `この${elapsed}で${spokenDuration(difference)}${label}が${increasing ? '増えました' : '減りました'}。`;
   return change + distance + total;
 }
-export function createPaceWorkout(settings: PaceSettings, startedAt: number): PaceWorkoutState | undefined {
+export function createPaceWorkout(settings: PaceSettings, startedAt: number, pacePolicy: PaceValidationPolicy = RUNNING_PACE_POLICY): PaceWorkoutState | undefined {
   if (!settings.enabled) return undefined;
-  return { version: 1, workout: steadyWorkout(settings), voice: settings.voice, voiceIntervalSec: settings.voiceIntervalSec,
+  return { version: 1, workout: steadyWorkout(settings, pacePolicy), voice: settings.voice, voiceIntervalSec: settings.voiceIntervalSec,
     evaluatedAt: startedAt, accountedActiveMs: 0, lastEventCount: 0, status: 'UNKNOWN', candidate: 'UNKNOWN', consecutive: 0,
     currentPace: null, delta: null, validMs: 0, onTargetMs: 0, unknownMs: 0,
     unknownIntervals: [], omittedUnknownIntervals: 0, reached: false, lastVoiceAt: startedAt, lastGuidedStatus: 'UNKNOWN' };
 }
 /** Optional/corrupt add-on data is never a reason to reject a RunRecord. */
-export function validPaceState(value: unknown): value is PaceWorkoutState {
+export function validPaceState(value: unknown, pacePolicy: PaceValidationPolicy = RUNNING_PACE_POLICY): value is PaceWorkoutState {
   try {
     const s = value as PaceWorkoutState;
-    return !!s && s.version === 1 && validWorkout(s.workout) && s.workout.segments.length === 1
+    return !!s && s.version === 1 && validWorkout(s.workout, pacePolicy) && s.workout.segments.length === 1
       && typeof s.voice === 'boolean' && typeof s.reached === 'boolean'
       && finiteRange(s.voiceIntervalSec, 60, 600)
       && ['FAST', 'SLOW', 'ON_TARGET', 'UNKNOWN'].includes(s.status)
@@ -119,13 +119,13 @@ export function validPaceState(value: unknown): value is PaceWorkoutState {
 }
 /** Lap speech can integrate all valid planned segments without enabling the
  * still single-segment workout controller or trusting unchecked state fields. */
-export function validPaceLapState(value: unknown): value is PaceWorkoutState {
+export function validPaceLapState(value: unknown, pacePolicy: PaceValidationPolicy = RUNNING_PACE_POLICY): value is PaceWorkoutState {
   const s=value as PaceWorkoutState|undefined;
-  return !!s && validWorkout(s.workout) && validPaceState({...s,workout:{...s.workout,segments:[s.workout.segments[0]]}});
+  return !!s && validWorkout(s.workout, pacePolicy) && validPaceState({...s,workout:{...s.workout,segments:[s.workout.segments[0]]}},pacePolicy);
 }
-export function safePaceMetadata(value: unknown): PaceWorkoutState | undefined {
+export function safePaceMetadata(value: unknown, pacePolicy: PaceValidationPolicy = RUNNING_PACE_POLICY): PaceWorkoutState | undefined {
   try {
-    if (!validPaceLapState(value)) return undefined;
+    if (!validPaceLapState(value, pacePolicy)) return undefined;
     const text = JSON.stringify(value);
     // Keep optional metadata bounded even for unexpected fields in imported data.
     if (text.length > 48 * 1024) return undefined;
@@ -156,9 +156,9 @@ export function windowPace(points: LocationPoint[], now: number, resumedAt: numb
 }
 
 /** Pure add-on: callers always catch failures and retain the core GPS record. */
-export function advancePaceWorkout(run: ActiveRun, now: number, force = false, sessionStartedAt = 0, policy?: DistancePolicy): ActiveRun {
+export function advancePaceWorkout(run: ActiveRun, now: number, force = false, sessionStartedAt = 0, policy?: DistancePolicy, pacePolicy: PaceValidationPolicy = RUNNING_PACE_POLICY): ActiveRun {
   const old = run.paceWorkout;
-  if (!validPaceState(old) || !Number.isFinite(now) || now < old.evaluatedAt) return run;
+  if (!validPaceState(old, pacePolicy) || !Number.isFinite(now) || now < old.evaluatedAt) return run;
   const changed = (run.events?.length ?? 0) !== old.lastEventCount;
   if (!force && !changed && now - old.evaluatedAt < 30_000) return run;
   const s: PaceWorkoutState = { ...old, unknownIntervals: old.unknownIntervals.map(i => ({ ...i })), notice: undefined };
@@ -203,13 +203,13 @@ export function advancePaceWorkout(run: ActiveRun, now: number, force = false, s
   s.evaluatedAt = now; s.accountedActiveMs = activeMs; s.lastEventCount = run.events?.length ?? 0;
   return { ...run, paceWorkout: s };
 }
-export function createPaceAdvancer(policy?: DistancePolicy) {
+export function createPaceAdvancer(policy?: DistancePolicy, pacePolicy: PaceValidationPolicy = RUNNING_PACE_POLICY) {
 let session: { id: string; startedAt: number } | undefined;
 return function safelyAdvance(run: ActiveRun, now: number, force = false): ActiveRun {
   try {
     if (!run.paceWorkout) return run;
     if (session?.id !== run.id) session = { id: run.id, startedAt: now };
-    return advancePaceWorkout(run, now, force, session.startedAt, policy);
+    return advancePaceWorkout(run, now, force, session.startedAt, policy, pacePolicy);
   }
   catch (error) { console.warn('Pace workout skipped; GPS record retained', error); return run; }
 };

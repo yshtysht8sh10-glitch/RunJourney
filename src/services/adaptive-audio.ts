@@ -8,6 +8,11 @@ function native() {
   return require('../../modules/run-announcer').default as typeof import('../../modules/run-announcer').default;
 }
 export function createAdaptiveAudio(store: Pick<typeof SettingsStorage,'getItem'|'setItem'>, voiceId:(id:string)=>string=id=>id, scoped=false) {
+const control=(action:'start'|'stop'|'finish'|'preview'|'enable'|'pause',id:string)=>{
+ const bridge=native();
+ if(scoped){if(!bridge?.activityNoiseControl)return 'UNSUPPORTED';return bridge.activityNoiseControl(action,id,'cycling');}
+ return bridge?.noiseControl?.(action,id);
+};
 let ownsNoise=false;
 let appObserver: { remove(): void } | undefined;
 let observedRunId = '';
@@ -16,7 +21,7 @@ const AdaptiveAudio = {
   async enabled() { return (await store.getItem(KEY)) === 'on'; },
   async setEnabled(value: boolean) {
     if (value) {
-      if (Platform.OS !== 'android' || !native()?.noiseControl) return false;
+      if (Platform.OS !== 'android' || !(scoped?native()?.activityNoiseControl:native()?.noiseControl)) return false;
       const result = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO, {
         title: '騒音に合わせて案内音量を調整', message: '走行中に端末マイクで騒音レベルだけを測定します。音声は保存・送信しません。マイク利用表示と通知が出ます。',
         buttonPositive: '続ける', buttonNegative: 'キャンセル',
@@ -24,8 +29,8 @@ const AdaptiveAudio = {
       if (result !== PermissionsAndroid.RESULTS.GRANTED) return false;
     }
     await store.setItem(KEY, value ? 'on' : 'off');
-    if (value) native()?.noiseControl?.('enable', '');
-    if (!value&&(!scoped||ownsNoise)) native()?.noiseControl?.('stop', '');
+    if (value) control('enable', '');
+    if (!value) control('stop', '');
     if(!value)ownsNoise=false;
     return true;
   },
@@ -38,17 +43,17 @@ const AdaptiveAudio = {
       if (!workoutVoice && await store.getItem('@runjourney/voice-announcement/v1') !== 'on') return;
       observedRunId = runId;
       if (!appObserver) appObserver = AppState.addEventListener('change', state => diagnosticLog('NOISE_APP_STATE', observedRunId + ':app:' + Date.now(), state, { runId: observedRunId, configured: true, native: this.diagnostics() }));
-      const result = native()?.noiseControl?.('start', voiceId(runId));
+      const result = control('start', voiceId(runId));
       ownsNoise=result==='STARTING'||result==='RUNNING';
       diagnosticLog('NOISE_START', runId + ':noise:' + Date.now(), result ?? 'UNSUPPORTED', { runId, configured, native: this.diagnostics() });
       return result;
     } catch { /* Normal speech / GPS remain available. */ }
   },
-  finish(runId = '') { appObserver?.remove(); appObserver = undefined; diagnosticLog('NOISE_RUN_SUMMARY', runId + ':noise-end', 'RUN_END', { runId, configured: observedRunId === runId ? observedConfigured : null, native: this.diagnostics() }); try { if(!scoped||ownsNoise)native()?.noiseControl?.('finish', voiceId(runId)); } catch { /* bounded microphone lease */ } ownsNoise=false; },
-  stop() { appObserver?.remove(); appObserver = undefined; try { if(!scoped||ownsNoise)native()?.noiseControl?.('pause', ''); } catch { /* optional feature */ } ownsNoise=false; },
+  finish(runId = '') { appObserver?.remove(); appObserver = undefined; diagnosticLog('NOISE_RUN_SUMMARY', runId + ':noise-end', 'RUN_END', { runId, configured: observedRunId === runId ? observedConfigured : null, native: this.diagnostics() }); try { if(!scoped||ownsNoise)control('finish', voiceId(runId)); } catch { /* bounded microphone lease */ } ownsNoise=false; },
+  stop() { appObserver?.remove(); appObserver = undefined; try { control('pause', ''); } catch { /* optional feature */ } ownsNoise=false; },
   async preview() {
     if (!await this.enabled()) return 'OFF';
-    const result=native()?.noiseControl?.('preview', 'preview') ?? 'UNSUPPORTED';ownsNoise=result==='STARTING'||result==='RUNNING';return result;
+    const result=control('preview', 'preview') ?? 'UNSUPPORTED';ownsNoise=result==='STARTING'||result==='RUNNING';return result;
   },
   diagnostics() { try { return native()?.noiseDiagnostics?.() ?? null; } catch { return null; } },
 };

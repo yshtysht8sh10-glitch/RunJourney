@@ -1,4 +1,4 @@
-import { AdaptiveAudio } from '@/services/adaptive-audio';
+import { AdaptiveAudio,createAdaptiveAudio } from '@/services/adaptive-audio';
 import { AppState, PermissionsAndroid, Platform } from 'react-native';
 import Storage from '@/repositories/storage';
 import native from '../../../modules/run-announcer';
@@ -33,4 +33,23 @@ test('lifecycle pause preserves explicit microphone configuration and does not l
  jest.mocked(native.noiseControl!).mockImplementation(()=> 'STARTING');
  AdaptiveAudio.stop();expect(native.noiseControl).toHaveBeenLastCalledWith('pause','');
  await AdaptiveAudio.setEnabled(false);expect(native.noiseControl).toHaveBeenLastCalledWith('stop','');
+});
+
+
+test('Cycling uses the same audio factory with its explicit Native purpose, including OFF after a JS restart',async()=>{
+ const values=new Map<string,string>([['@runjourney/voice-announcement/v1','on']]);
+ const store={getItem:async(key:string)=>values.get(key)??null,setItem:async(key:string,value:string)=>{values.set(key,value);}};
+ native.activityNoiseControl=jest.fn(()=> 'STARTING');
+ jest.spyOn(PermissionsAndroid,'request').mockResolvedValue(PermissionsAndroid.RESULTS.GRANTED);
+ const cycle=createAdaptiveAudio(store,id=>'cycling:'+id,true);
+ try {
+  await cycle.setEnabled(true);await cycle.start('same-id');
+  expect(native.activityNoiseControl).toHaveBeenCalledWith('start','cycling:same-id','cycling');
+  const restored=createAdaptiveAudio(store,id=>'cycling:'+id,true);await restored.setEnabled(false);
+  expect(native.activityNoiseControl).toHaveBeenLastCalledWith('stop','','cycling');
+  expect(native.noiseControl).not.toHaveBeenCalled();cycle.stop();
+  delete native.activityNoiseControl;
+  expect(await cycle.setEnabled(true)).toBe(false);expect(await cycle.enabled()).toBe(false);
+  expect(native.noiseControl).not.toHaveBeenCalled();
+ }finally{delete native.activityNoiseControl;cycle.stop();}
 });

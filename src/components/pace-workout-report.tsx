@@ -28,7 +28,7 @@ export default function PaceWorkoutReport({ runId, lazy = false }: { runId: stri
       }
       const metadata = text ? JSON.parse(text) : {};
       if (mounted) setAchievement(achievementMessage(metadata));
-      if (!validPaceState(metadata.paceWorkout)) return;
+      if (!validPaceState(metadata.paceWorkout,profile.pace)) return;
       const summary = await source.summary();
       if (mounted) {
         setState(metadata.paceWorkout);
@@ -36,7 +36,7 @@ export default function PaceWorkoutReport({ runId, lazy = false }: { runId: stri
       }
     })().catch(() => { if (mounted) setError('ペース走の追加分析を読み込めませんでした。走行記録は保持されています。'); });
     return () => { mounted = false; };
-  }, [runId, requested,RunRepository]);
+  }, [runId, requested,RunRepository,profile.pace]);
   if (!requested) return <Pressable accessibilityRole="button" style={styles.button} onPress={() => setRequested(true)}><Text style={styles.text}>ペース走の結果を確認</Text></Pressable>;
   if (!state) return <>{!!achievement && <Text accessibilityRole="alert" style={styles.text}>{achievement}</Text>}{!!error && <Text style={styles.note}>{error}</Text>}</>;
   const segment = state.workout.segments[0];

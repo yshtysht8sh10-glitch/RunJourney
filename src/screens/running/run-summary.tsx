@@ -9,7 +9,7 @@ import { runMetrics } from '@/domain/review';
 import PaceWorkoutReport from '@/components/pace-workout-report';
 
 export default function RunSummary() {
-  const {repository:RunRepository,kind}=useActivityRuntime();
+  const {repository:RunRepository,kind,sync}=useActivityRuntime();
   const { id } = useLocalSearchParams<{ id: string }>();
   const [run, setRun] = useState<SavedRunSummary | null>(null);
   const [error, setError] = useState('');
@@ -42,7 +42,7 @@ export default function RunSummary() {
       <Text style={styles.label}>終了：{new Date(run.endedAt).toLocaleString('ja-JP')}</Text>
       <Text testID="summary-saved" style={styles.saved}>履歴に保存しました</Text>
       <PaceWorkoutReport key={run.id} runId={run.id} />
-      <Pressable testID="summary-sync" accessibilityRole="button" style={styles.button} onPress={() => router.push(activityRoute(kind,'cloud-sync',{runId:run.id}))}><Text style={styles.buttonText}>このRUNをクラウド同期</Text></Pressable>
+      {sync.available&&<Pressable testID="summary-sync" accessibilityRole="button" style={styles.button} onPress={() => router.push(activityRoute(kind,'cloud-sync',{runId:run.id}))}><Text style={styles.buttonText}>このRUNをクラウド同期</Text></Pressable>}
     </> : <>
       <Text accessibilityRole={error ? 'alert' : undefined} style={styles.text}>{error || '保存した記録を読み込み中…'}</Text>
       {!!error && <Pressable testID="summary-retry" accessibilityRole="button" style={styles.button} onPress={() => setAttempt(value => value + 1)}><Text style={styles.text}>再読み込み</Text></Pressable>}

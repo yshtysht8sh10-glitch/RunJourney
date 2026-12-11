@@ -3,8 +3,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { SqliteStore, type SqlConnection } from '@/repositories/sqlite-store';
 import { CYCLING_PROFILE } from '@/domain/measurement-profile';
 import { CyclingRepository } from '@/repositories/cycling-repository';
-import { CyclingVoice } from '@/services/cycling-voice';
-import { createCyclingActivitySettings } from '@/repositories/cycling-activity-settings';
+import { CyclingVoice,CyclingVoicePreferences,CyclingGoalCues } from '@/services/cycling-voice';
+import { createCyclingActivitySettings,CyclingActivitySettings } from '@/repositories/cycling-activity-settings';
 import { CYCLING_SETTINGS_KEY, DEFAULT_CYCLING_SETTINGS } from '@/repositories/cycling-settings';
 import { VOICE_SETTING_KEY } from '@/repositories/activity-settings-keys';
 import { createPaceWorkout,DEFAULT_PACE_SETTINGS } from '@/domain/pace-workout';
@@ -23,7 +23,7 @@ function fixture(){
  const connection:SqlConnection={execAsync:async sql=>{db.exec(sql);},runAsync:async(sql,...params)=>{
   if(failing&&sql.startsWith('INSERT INTO settings'))throw Error('synthetic settings failure');return db.prepare(sql).run(...params);},
   getAllAsync:async<T,>(sql:string,...params:(string|number|null)[])=>db.prepare(sql).all(...params) as T[]};
- return {db,store:new SqliteStore(connection,CYCLING_PROFILE.distance),fail:()=>{failing=true;}};
+ return {db,store:new SqliteStore(connection,CYCLING_PROFILE.distance,CYCLING_PROFILE.pace),fail:()=>{failing=true;}};
 }
 const packets=()=>jest.mocked(native.notifyBatch!).mock.calls.map(([text])=>JSON.parse(text));
 beforeEach(()=>jest.clearAllMocks());
@@ -125,7 +125,7 @@ test('failed start-control delivery retries on the next update without losing th
  }finally{clock.mockRestore();f.db.close();}
 });
 
-test.each([false,true])('cold restore uses RUN voice=%s instead of changed next-START settings',async voice=>{
+test.each([false,true])('cold restore follows the sport voice preference after live-controls rollout, keeping RUN metadata voice=%s',async voice=>{
  const f=fixture(),start=1800005000000,clock=jest.spyOn(Date,'now').mockReturnValue(start);
  const id='cold-snapshot-'+voice,generation=voice?6:5;
  mockStore=f.store;mockState={version:1,generation,leases:{},binding:{purpose:'cycling',sessionId:id,generation,
@@ -136,9 +136,43 @@ test.each([false,true])('cold restore uses RUN voice=%s instead of changed next-
   clock.mockReturnValue(start+300000);await CyclingRepository.ingest(Array.from({length:61},(_,i)=>({timestamp:start+i*5000,receivedAt:start+i*5000,
    latitude:35+i*20/111195,longitude:139,accuracy:5,speed:4})));
   run=(await CyclingRepository.getActive())!;await CyclingVoice.update(run);
-  expect(packets().flatMap(p=>p.notices).filter(n=>n.type==='FIVE_MINUTES')).toHaveLength(voice?1:0);
+  expect(packets().flatMap(p=>p.notices).filter(n=>n.type==='FIVE_MINUTES')).toHaveLength(voice?0:1);
   expect(await f.store.getDraft()).toMatchObject({cyclingSettings:{...DEFAULT_CYCLING_SETTINGS,voice}});
   const ended=(await CyclingRepository.prepareFinish(new Date(start+300000).toISOString()))!;await CyclingRepository.finish();
   mockState={...mockState,binding:{...mockState.binding!,status:'STOPPING'}};await CyclingVoice.stop(ended);
  }finally{clock.mockRestore();f.db.close();}
+});
+
+
+test('Cycling fast PACE, clock configuration, live voice OFF and GoalCues use the shared pipeline independently',async()=>{
+ const f=fixture(),start=1800020000000,clock=jest.spyOn(Date,'now').mockReturnValue(start),id='all-voice-cycle';
+ const oldCursor=native.pacePeriodicState;let accepted=0;
+ native.pacePeriodicState=()=>JSON.stringify({acceptedThrough:accepted,activeFromMs:start});
+ jest.mocked(native.notifyBatch!).mockImplementation(text=>{for(const notice of JSON.parse(text).notices??[]){const snapshot=notice.data?.pacePeriodicSnapshot;if(snapshot)accepted=Math.max(accepted,snapshot.slot);}});
+ mockStore=f.store;mockState={version:1,generation:20,leases:{},binding:{purpose:'cycling',sessionId:id,generation:20,profileVersion:1,databaseKey:'runjourney-cycling.sqlite',startedAt:start,status:'ACTIVE'}};
+ try{
+  const settings=createCyclingActivitySettings(async()=>f.store);
+  await CyclingActivitySettings.clock.save({enabled:true,minutes:5});await settings.cues.save({turnaround:true,countdown:true});
+  let run=await CyclingRepository.create(id,new Date(start).toISOString(),DEFAULT_CYCLING_SETTINGS);
+  run={...run,finishGoal:{kind:'time',activeMs:360000},finishAutoEnabled:true,paceWorkout:createPaceWorkout({...DEFAULT_PACE_SETTINGS,enabled:true,voice:true,voiceIntervalSec:60,distanceKm:50,paceSecPerKm:90},start,CYCLING_PROFILE.pace)};
+  await CyclingRepository.repository.saveActiveRun(run);await CyclingVoice.update(run,start,true);
+  await expect(CyclingVoicePreferences.test()).rejects.toThrow('計測中');
+  for(let second=0;second<=360;second+=5){
+   clock.mockReturnValue(start+second*1000);
+   await CyclingRepository.ingest([{timestamp:start+second*1000,receivedAt:start+second*1000,latitude:35+second*10/111195,longitude:139,accuracy:5,speed:10}]);
+   run=(await CyclingRepository.getActive())!;
+   if(second===240)await CyclingVoicePreferences.setEnabled(false,run);
+   await CyclingVoice.update(run);await CyclingGoalCues.update(run);
+  }
+  const notices=packets().flatMap(p=>p.notices),pace=notices.filter(n=>n.data?.pacePeriodicSnapshot);
+  expect(pace).toHaveLength(6);expect(pace.every(n=>n.data.pacePeriodicSnapshot.intervalNumeric&&n.data.pacePeriodicSnapshot.cumulativeNumeric)).toBe(true);
+  expect(new Set(pace.map(n=>n.id)).size).toBe(6);
+  expect(notices.filter(n=>n.type==='FIVE_MINUTES')).toHaveLength(0);
+  expect(notices.filter(n=>n.type==='TURNAROUND')).toHaveLength(1);
+  expect(notices.some(n=>n.type==='GOAL_COUNTDOWN')).toBe(true);
+  expect(packets().some(p=>p.clock?.enabled&&p.clock.minutes===5)).toBe(true);
+  expect((await f.store.getDraft())?.paceWorkout?.workout.segments[0].targetPaceSecPerKm).toBe(90);
+  const ended=(await CyclingRepository.prepareFinish(new Date(start+360000).toISOString()))!;await CyclingRepository.finish();
+  mockState={...mockState,binding:{...mockState.binding!,status:'STOPPING'}};await CyclingVoice.stop(ended);
+ }finally{await CyclingActivitySettings.clock.save({enabled:false,minutes:10});native.pacePeriodicState=oldCursor;jest.mocked(native.notifyBatch!).mockReset();clock.mockRestore();f.db.close();}
 });

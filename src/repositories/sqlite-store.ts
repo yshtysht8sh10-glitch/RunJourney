@@ -4,7 +4,7 @@ import { effectiveRun } from '../utils/run-model';
 import { PAGE_SCHEMA, migratePageIndex, stampRow } from './paged-store';
 import { hashText, PAGE_ROWS, StreamKind } from '../domain/pages';
 import { safePaceMetadata } from '../domain/pace-workout';
-import type { DistancePolicy } from '../domain/measurement-profile';
+import type { DistancePolicy, PaceValidationPolicy } from '../domain/measurement-profile';
 
 export interface SqlConnection {
   execAsync(sql: string): Promise<void>;
@@ -69,7 +69,7 @@ export class SqliteStore {
   private initialized = false;
   private fatal: Error | undefined;
   diagnosticWarning: string | undefined;
-  constructor(readonly db: SqlConnection, private readonly distancePolicy?: DistancePolicy) {}
+  constructor(readonly db: SqlConnection, private readonly distancePolicy?: DistancePolicy, private readonly pacePolicy?: PaceValidationPolicy) {}
   private exclusive<T>(fn: () => Promise<T>): Promise<T> {
     const result = this.queue.then(fn, fn);
     this.queue = result.then(() => undefined, () => undefined); return result;
@@ -145,7 +145,7 @@ export class SqliteStore {
     if (!flags || flags.points !== pointRows.length || flags.eventCount !== events.length) throw new Error(`GPS/イベント件数不一致: ${id}`);
     delete (run as unknown as Record<string, unknown>)._sqlitePresence;
     if (run.paceWorkout !== undefined) {
-      const pace = safePaceMetadata(run.paceWorkout);
+      const pace = safePaceMetadata(run.paceWorkout,this.pacePolicy);
       if (pace) run.paceWorkout = pace;
       else delete run.paceWorkout;
     }
@@ -159,7 +159,7 @@ export class SqliteStore {
     const [existing] = await this.db.getAllAsync<Header>('SELECT * FROM runs WHERE id=?', run.id);
     if (existing?.status === 'completed' && (status === 'draft' || existing.started_at !== run.startedAt || existing.ended_at !== run.endedAt || existing.distance !== run.distanceMeters)) throw new Error('確定済み走行の元の値を上書きできません');
     const { points, events, diagnostics, recovery, stopOverrides, paceWorkout, ...coreMetadata } = run;
-    const pace = safePaceMetadata(paceWorkout);
+    const pace = safePaceMetadata(paceWorkout,this.pacePolicy);
     const metadata = { ...coreMetadata, ...(pace ? { paceWorkout: pace } : {}) };
     if ('_sqlitePresence' in metadata) throw new Error('予約されたメタデータ名です');
     const effective = effectiveRun(run, undefined, this.distancePolicy);

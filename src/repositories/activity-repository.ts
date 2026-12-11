@@ -24,7 +24,7 @@ export function createActivityRepository(database: () => Promise<SqliteStore>, o
 } = {}) {
   const journal = options.journal;
   const profile = options.profile ?? RUNNING_PROFILE;
-  const safelyAdvancePaceWorkout = createPaceAdvancer(profile.distance);
+  const safelyAdvancePaceWorkout = createPaceAdvancer(profile.distance,profile.pace);
   if (!profile.features.history || !profile.databaseName) throw Error('この用途は運動履歴を保存できません');
   const effectiveDistance = (run: Parameters<typeof calculateEffectiveDistance>[0]) => calculateEffectiveDistance(run, profile.distance);
   const detectStop = (run: ActiveRun, point: LocationPoint, source: Parameters<typeof evaluateStop>[2], window?: LocationPoint[]) =>
@@ -191,7 +191,7 @@ const RunRepository = {
       const at = Date.now();
       const next: ActiveRun = { ...active, finishGoal: { ...goal }, finishAutoEnabled: autoEnabled, updatedAt: new Date(at).toISOString() };
       if (autoEnabled && goalAchievement(next, at, profile.distance)) throw new Error('既に到達済みの目標です。自動終了をOFFにして保存するか、先の目標を指定してください。');
-      if (goal.kind !== 'manual' && validPaceState(active.paceWorkout)) {
+      if (goal.kind !== 'manual' && validPaceState(active.paceWorkout,profile.pace)) {
         const segment = { ...active.paceWorkout.workout.segments[0], target: goal.kind === 'distance' ? { type: 'distance' as const, meters: goal.meters } : { type: 'duration' as const, seconds: goal.activeMs / 1000 } };
         next.paceWorkout = { ...active.paceWorkout, workout: { ...active.paceWorkout.workout, segments: [segment] }, notice: undefined,
           reached: segmentReached(segment, active.distanceMeters, timeModel(active, at).activeRunningTime / 1000) };

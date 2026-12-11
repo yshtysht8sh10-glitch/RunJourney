@@ -11,6 +11,9 @@ import org.json.JSONObject
 
 internal object NoiseState {
   @Volatile var measurementRunId = ""
+  @Volatile var measurementPurpose = "running"
+  @Volatile var controlToken: String? = null
+  @Volatile var captureToken: String? = null
   @Volatile var running = false
   @Volatile var gain = 1f
   @Volatile var dbfs = -90.0
@@ -30,7 +33,7 @@ internal object NoiseState {
   @Volatile var startedAt = 0L
   fun snapshot(context: Context): JSONObject {
     val manager = context.getSystemService(AudioManager::class.java)
-    return JSONObject().put("measurementRunId", measurementRunId).put("running", running).put("routeKnown", outputType != 0).put("status", status).put("gain", gain)
+    return JSONObject().put("measurementRunId", measurementRunId).put("measurementPurpose",measurementPurpose).put("running", running).put("routeKnown", outputType != 0).put("status", status).put("gain", gain)
       .put("configured", context.getSharedPreferences(RunAnnouncerService.PREFS, 0).getBoolean("noiseConfigured", false))
       .put("microphoneGranted", context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
       .put("dbfs", dbfs).put("baselineDbfs", baseline).put("inputType", inputType).put("outputType", outputType)
@@ -55,19 +58,33 @@ class NoiseMonitorService : Service() {
   private val handler = Handler(Looper.getMainLooper())
   @Volatile private var capture = false
   @Volatile private var recorder: AudioRecord? = null
-  private var worker: Thread? = null
+  @Volatile private var worker: Thread? = null
+  private var controlToken: String? = null
   @Volatile private var runId = ""
   private val expiry = Runnable { stopSelf() }
   override fun onBind(intent: Intent?): IBinder? = null
   private var acceptedControlStart = false
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    // The private notification's user STOP is a device microphone safety action,
+    // not a Running settings command. It remains usable after a sport changes.
+    if (intent?.action == "STOP") {
+      getSharedPreferences(RunAnnouncerService.PREFS,0).edit().putBoolean("noiseUserStopped",true).apply()
+      synchronized(NoiseState){NoiseState.controlToken=null;NoiseState.status="STOPPED"}
+      stopSelf();return START_NOT_STICKY
+    }
     var admitted = false
-    val result = LegacyMeasurementControl.forPurpose(this, "running", START_NOT_STICKY, LegacyMeasurementControl.expected(intent)) {
-      admitted = true; onAcceptedStartCommand(intent, flags, startId)
+    val result = LegacyMeasurementControl.forPurpose(this, intent?.getStringExtra("activityNoisePurpose") ?: "running", START_NOT_STICKY, LegacyMeasurementControl.expected(intent)) {
+      val token=intent?.getStringExtra("noiseControlToken")
+      if(token!=null && token!=NoiseState.controlToken) START_NOT_STICKY
+      else { admitted = true; onAcceptedStartCommand(intent, flags, startId) }
     }
     // A newly-created, rejected foreground service must not hit Android's
     // foreground deadline. Never stop an existing other-purpose service.
-    if (!admitted && !acceptedControlStart) stopSelf()
+    if(!admitted){
+      val token=intent?.getStringExtra("noiseControlToken")
+      synchronized(NoiseState){if(token!=null && NoiseState.controlToken==token){NoiseState.controlToken=null;if(!NoiseState.running)NoiseState.status="START_CANCELLED"}}
+      if(!acceptedControlStart)stopSelf(startId)
+    }
     return result
   }
   private fun onAcceptedStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -77,6 +94,8 @@ class NoiseMonitorService : Service() {
       stopSelf(); return START_NOT_STICKY
     }
     if (intent?.action == "FINISH") { handler.removeCallbacks(expiry); handler.postDelayed(expiry, 40000); return START_NOT_STICKY }
+    controlToken=intent?.getStringExtra("noiseControlToken")
+    val purpose=intent?.getStringExtra("activityNoisePurpose") ?: "running"
     if (worker != null && capture) {
       // A new RUN can start during the previous RUN's 40-second finish lease.
       // Renew it instead of letting that old expiry stop the new RUN's mic.
@@ -87,11 +106,12 @@ class NoiseMonitorService : Service() {
       if (nextRunId != runId) {
         runId=nextRunId
         synchronized(NoiseState) {
-          NoiseState.measurementRunId=runId; NoiseState.validMeasurementMs=0
+          NoiseState.measurementRunId=runId; NoiseState.measurementPurpose=purpose; NoiseState.validMeasurementMs=0
           NoiseState.samples=0; NoiseState.sumDbfs=0.0; NoiseState.minDbfs=0.0; NoiseState.maxDbfs=-90.0
           NoiseState.screenOffSamples=0; NoiseState.startedAt=System.currentTimeMillis()
         }
       }
+      NoiseState.measurementPurpose=purpose;NoiseState.captureToken=controlToken;NoiseState.status="MONITORING"
       NoiseState.audit(this,"LEASE_RENEWED",runId)
       handler.postDelayed(expiry,(intent?.getLongExtra("leaseMs",21600000) ?: 21600000).coerceIn(10000,21600000))
       return START_NOT_STICKY
@@ -109,6 +129,7 @@ class NoiseMonitorService : Service() {
         .setContentTitle("RunJourney 騒音レベル測定中").setContentText("音声は保存しません。音量は端末の設定が上限です。")
         .addAction(Notification.Action.Builder(null, "測定を停止", stop).build()).setOngoing(true).build())
       NoiseState.measurementRunId = runId
+      NoiseState.measurementPurpose = purpose
       NoiseState.validMeasurementMs = 0
       NoiseState.samples = 0; NoiseState.sumDbfs = 0.0; NoiseState.minDbfs = 0.0; NoiseState.maxDbfs = -90.0; NoiseState.screenOffSamples = 0; NoiseState.startedAt = System.currentTimeMillis()
       capture = true
@@ -134,13 +155,15 @@ class NoiseMonitorService : Service() {
       val builtIn = manager.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
       check(builtIn != null && record.setPreferredDevice(builtIn)) { "Phone microphone unavailable" }
       record.startRecording(); check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING)
-      NoiseState.running = true; NoiseState.status = "CALIBRATING"; NoiseState.audit(this, NoiseState.status, runId)
+      publishCapture(); NoiseState.audit(this, NoiseState.status, runId)
       var lastAudit = 0L
       while (capture) {
         val count = record.read(pcm, 0, pcm.size, AudioRecord.READ_BLOCKING)
         check(count > 0) { "Microphone read failed" }
         if (Build.VERSION.SDK_INT >= 29) check(record.activeRecordingConfiguration?.isClientSilenced != true) { "Microphone silenced by system" }
         val level = NoiseGain.dbfs(pcm, count); pcm.fill(0)
+        val accepted=synchronized(NoiseState) {
+          if(!capture || NoiseState.captureToken!=controlToken)false else {
         NoiseState.inputType = record.routedDevice?.type ?: 0
         val hold = NoiseState.playback && !NoiseState.externalOutput
         synchronized(NoiseState) { if (!hold) {
@@ -154,23 +177,40 @@ class NoiseMonitorService : Service() {
         NoiseState.dbfs = if (hold) NoiseState.dbfs else level
         NoiseState.baseline = policy.baselineDb; NoiseState.updatedAt = System.currentTimeMillis()
         NoiseState.status = if (hold) "SELF_AUDIO_HOLD" else if (policy.calibrated) "MONITORING" else "CALIBRATING"
+            true
+          }
+        }
+        if(!accepted)break
         if (NoiseState.updatedAt - lastAudit >= 5000) { NoiseState.audit(this, NoiseState.status, runId); lastAudit = NoiseState.updatedAt }
       }
     } catch (_: Exception) {
-      if (capture) { NoiseState.status = "MIC_UNAVAILABLE"; NoiseState.audit(this, NoiseState.status, runId) }
+      val failed=synchronized(NoiseState){
+        if(capture && (NoiseState.captureToken==controlToken || NoiseState.controlToken==controlToken)){NoiseState.status="MIC_UNAVAILABLE";true}else false
+      }
+      if(failed)NoiseState.audit(this,"MIC_UNAVAILABLE",runId)
     } finally {
-      pcm.fill(0); NoiseState.running = false; NoiseState.gain = 1f
-      if (NoiseState.status !in listOf("MIC_UNAVAILABLE", "START_RESTRICTED", "PERMISSION_DENIED")) NoiseState.status = "STOPPED"
+      pcm.fill(0);capture=false;releaseResource()
       try { record?.stop() } catch (_: Exception) { }
       record?.release(); recorder = null
-      handler.post { stopSelf() }
+      worker=null
+      handler.post { if(NoiseState.controlToken==null || NoiseState.controlToken==controlToken)stopSelf() }
+    }
+  }
+  private fun publishCapture() = synchronized(NoiseState) {
+    check(capture && NoiseState.controlToken==controlToken){"Microphone request cancelled"}
+    NoiseState.captureToken=controlToken;NoiseState.running=true;NoiseState.status="CALIBRATING"
+  }
+  private fun releaseResource() = synchronized(NoiseState) {
+    if(NoiseState.captureToken==controlToken){NoiseState.captureToken=null;NoiseState.running=false;NoiseState.gain=1f}
+    if(NoiseState.controlToken==controlToken){
+      NoiseState.controlToken=null
+      if(NoiseState.status !in listOf("MIC_UNAVAILABLE","START_RESTRICTED","PERMISSION_DENIED"))NoiseState.status="STOPPED"
     }
   }
   override fun onDestroy() {
     capture = false; handler.removeCallbacks(expiry)
     try { recorder?.stop() } catch (_: Exception) { }
-    NoiseState.running = false; NoiseState.gain = 1f
-    if (NoiseState.status !in listOf("MIC_UNAVAILABLE", "START_RESTRICTED", "PERMISSION_DENIED")) NoiseState.status = "STOPPED"
+    releaseResource()
     NoiseState.audit(this, "STOPPED", runId)
     super.onDestroy()
   }

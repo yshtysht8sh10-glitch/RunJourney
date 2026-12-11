@@ -29,6 +29,7 @@ type RunAnnouncer = {
   detectorJournalRead?(id: string, offset: number): Promise<string>;
   finishGoalCues?(runId: string): boolean;
   noiseControl?(action: 'start' | 'stop' | 'finish' | 'preview' | 'enable' | 'pause', runId: string): string;
+  activityNoiseControl?(action: 'start'|'stop'|'finish'|'preview'|'enable'|'pause', runId: string, purpose: 'running'|'cycling'): string;
   noiseDiagnostics?(): { status: string; running: boolean; gain: number; dbfs: number; baselineDbfs: number; inputType: number; outputType: number; updatedAt: number; summary?: string };
   appendDiagnostic?(payload: string): void;
   previewFinishClock?(leaseMs: number): void;
