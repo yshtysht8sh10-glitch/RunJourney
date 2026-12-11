@@ -18,7 +18,7 @@ class ActivityNoiseControlTest {
  private lateinit var binding:JSONObject
  @Before fun setup(){
   java.io.File(context.noBackupFilesDir,"measurement-ownership-v1").deleteRecursively()
-  NoiseState.running=false;NoiseState.measurementRunId="";NoiseState.measurementPurpose="running";NoiseState.status="OFF"
+  NoiseState.controlToken=null;NoiseState.captureToken=null;NoiseState.running=false;NoiseState.measurementRunId="";NoiseState.measurementPurpose="running";NoiseState.status="OFF"
   context.getSharedPreferences(RunAnnouncerService.PREFS,0).edit().clear().commit()
   ownership=MeasurementOwnership(context,directorySync={},atomicReplace={source,target->
    java.nio.file.Files.move(source.toPath(),target.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING);Unit})
@@ -56,6 +56,61 @@ class ActivityNoiseControlTest {
   assertEquals("OFF",control.control("stop","","cycling"))
   assertTrue(context.getSharedPreferences(RunAnnouncerService.PREFS,0).getBoolean("noiseUserStopped",false))
   NoiseState.running=false;NoiseState.measurementPurpose="running"
+ }
+
+ private fun idle(){ownership.command("stop",binding.toString());ownership.command("finish",binding.toString())}
+ private class DeferredContext(base:android.content.Context):android.content.ContextWrapper(base){
+  var last:android.content.Intent?=null;var fail=false;var starts=0
+  override fun checkSelfPermission(permission:String)=android.content.pm.PackageManager.PERMISSION_GRANTED
+  override fun startForegroundService(intent:android.content.Intent):android.content.ComponentName {
+   if(fail)throw IllegalStateException("synthetic start restriction")
+   starts++;last=intent;return android.content.ComponentName(packageName,NoiseMonitorService::class.java.name)
+  }
+  override fun stopService(intent:android.content.Intent)=true
+ }
+ @Test fun previewReservationRejectsOtherPurposeBeforeAnySamplesAndOwnOffCancelsThePendingIntent(){
+  idle();val deferred=DeferredContext(context);val control=ActivityNoiseControl(deferred){true}
+  assertEquals("STARTING",control.control("preview","preview","cycling"));assertFalse(NoiseState.running)
+  val token=NoiseState.controlToken;assertNotNull(token);assertEquals("cycling",NoiseState.measurementPurpose)
+  val prefs=context.getSharedPreferences(RunAnnouncerService.PREFS,0);val before=prefs.all.toMap()
+  assertEquals("OTHER_MEASUREMENT",control.control("stop","","running"));assertEquals(before,prefs.all);assertEquals(token,NoiseState.controlToken)
+  val pending=deferred.last!!
+  assertEquals("OFF",control.control("stop","","cycling"));assertNull(NoiseState.controlToken)
+  assertEquals("STARTING",control.control("preview","preview","running"));val next=NoiseState.controlToken
+  val controller=Robolectric.buildService(NoiseMonitorService::class.java).create()
+  try{controller.get().onStartCommand(pending,0,1)}finally{controller.destroy()}
+  assertEquals(next,NoiseState.controlToken);assertEquals("running",NoiseState.measurementPurpose);assertEquals("STARTING",NoiseState.status)
+ }
+ @Test fun failedStartReleasesItsReservationAndDoesNotBlockTheOtherSport(){
+  idle();val deferred=DeferredContext(context);deferred.fail=true
+  val control=ActivityNoiseControl(deferred){true}
+  assertEquals("START_RESTRICTED",control.control("preview","preview","cycling"));assertNull(NoiseState.controlToken)
+  assertEquals("READY",control.control("enable","","running"))
+ }
+ @Test fun permissionRevokedAfterDispatchReleasesOnlyThatPendingResourceOnDestroy(){
+  idle();val deferred=DeferredContext(context);val control=ActivityNoiseControl(deferred){true}
+  assertEquals("STARTING",control.control("preview","preview","cycling"))
+  org.robolectric.Shadows.shadowOf(context).denyPermissions(android.Manifest.permission.RECORD_AUDIO)
+  val controller=Robolectric.buildService(NoiseMonitorService::class.java).create()
+  try{controller.get().onStartCommand(deferred.last!!,0,1)}finally{controller.destroy()}
+  assertNull(NoiseState.controlToken);assertFalse(NoiseState.running)
+  assertEquals("READY",control.control("enable","","running"))
+ }
+
+ @Test fun aFailedReplacementDoesNotLeaveAnUnstartedReservationLatched(){
+  idle();val deferred=DeferredContext(context);val control=ActivityNoiseControl(deferred){true}
+  assertEquals("STARTING",control.control("preview","preview","cycling"));assertNotNull(NoiseState.controlToken)
+  deferred.fail=true
+  assertEquals("START_RESTRICTED",control.control("preview","preview","cycling"));assertNull(NoiseState.controlToken)
+  assertEquals("READY",control.control("enable","","running"))
+ }
+
+ @Test fun cancellingThePendingPreviewAlsoCancelsItsDelayedTestSpeech(){
+  idle();val deferred=DeferredContext(context);val control=ActivityNoiseControl(deferred){true}
+  assertEquals("STARTING",control.control("preview","preview","cycling"))
+  assertEquals("OFF",control.control("stop","","cycling"))
+  org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(3))
+  assertEquals(1,deferred.starts)
  }
 
 }

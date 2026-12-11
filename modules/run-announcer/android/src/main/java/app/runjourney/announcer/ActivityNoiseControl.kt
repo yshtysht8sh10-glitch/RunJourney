@@ -13,8 +13,8 @@ internal class ActivityNoiseControl(private val context:Context,private val visi
     return LegacyMeasurementControl.forPurpose(context, purpose, "OTHER_MEASUREMENT") { controlState ->
       // A previous sport's bounded microphone outro may outlive its owner.
       val resourcePurpose=NoiseState.measurementPurpose
-      if(NoiseState.running && resourcePurpose != purpose && action != "start") return@forPurpose "OTHER_MEASUREMENT"
       val binding=controlState.optJSONObject("binding")
+      if((NoiseState.controlToken!=null || NoiseState.running || NoiseState.status=="STARTING") && resourcePurpose != purpose && (action != "start" || binding==null))return@forPurpose "OTHER_MEASUREMENT"
       if (purpose == "cycling" && action == "preview" && binding != null) return@forPurpose "MEASUREMENT_ACTIVE"
       if (purpose == "cycling" && action == "start" && (binding == null || runId != "cycling:" + binding.optString("sessionId"))) return@forPurpose "MEASUREMENT_BINDING"
       val preferences = context.getSharedPreferences(RunAnnouncerService.PREFS, 0)
@@ -24,9 +24,11 @@ internal class ActivityNoiseControl(private val context:Context,private val visi
         preferences.edit().putBoolean("noiseUserStopped", false).putBoolean("noiseConfigured", true).apply(); "READY"
       } else if (action == "pause") {
         // A lifecycle/voice pause must not impersonate the user's microphone STOP.
+        NoiseState.controlToken=null;if(!NoiseState.running)NoiseState.status="STOPPED"
         context.stopService(Intent(context, NoiseMonitorService::class.java)); "PAUSED"
       } else if (action == "stop") {
         preferences.edit().putBoolean("noiseUserStopped", true).putBoolean("noiseConfigured", false).apply()
+        NoiseState.controlToken=null;if(!NoiseState.running)NoiseState.status="STOPPED"
         context.stopService(Intent(context, NoiseMonitorService::class.java)); "OFF"
       } else if (action == "finish") {
         // Only shorten an already-running lease; never start a microphone from background.
@@ -35,19 +37,28 @@ internal class ActivityNoiseControl(private val context:Context,private val visi
       } else if (action == "start" && preferences.getBoolean("noiseUserStopped", false)) "USER_STOPPED"
       else if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) "PERMISSION_DENIED"
       else if (!visible()) "VISIBLE_ACTIVITY_REQUIRED"
-      else try {
-        NoiseState.status = "STARTING"
+      else {
+       val previousToken=NoiseState.controlToken;val previousPurpose=NoiseState.measurementPurpose;val previousStatus=NoiseState.status
+       val token=java.util.UUID.randomUUID().toString()
+       try {
+        // Reserve before asynchronous Service delivery, even before the first PCM frame.
+        NoiseState.controlToken=token;NoiseState.measurementPurpose=purpose;NoiseState.status = "STARTING"
         if (action == "preview") preferences.edit().putBoolean("noiseUserStopped", false).apply()
         val intent = Intent(context, NoiseMonitorService::class.java).putExtra("runId", runId)
           .putExtra("leaseMs", if (action == "preview") 20000L else 21600000L)
-        context.startForegroundService(LegacyMeasurementControl.stamp(intent, controlState).putExtra("activityNoisePurpose",purpose))
+        context.startForegroundService(LegacyMeasurementControl.stamp(intent, controlState).putExtra("activityNoisePurpose",purpose).putExtra("noiseControlToken",token))
         if (action == "preview") Handler(Looper.getMainLooper()).postDelayed({
+          if(NoiseState.controlToken!=token || preferences.getBoolean("noiseUserStopped",false))return@postDelayed
           val speech = Intent(context, RunAnnouncerService::class.java).setAction(RunAnnouncerService.ACTION_TEST)
             .putExtra("message", "騒音に合わせた音量のテストです。周囲が騒がしくなると案内の音量を少し上げ、静かになるとゆっくり戻します。音量は端末の設定が上限です。")
           try { LegacyMeasurementControl.run(context, Unit, LegacyMeasurementControl.generation(controlState)) { context.startForegroundService(LegacyMeasurementControl.stamp(speech, controlState)); Unit } } catch (_: Exception) { NoiseState.audit(context, "PREVIEW_VOICE_START_FAILED", runId) }
         }, 2500)
         "STARTING"
-      } catch (_: Exception) { NoiseState.audit(context, "START_RESTRICTED", runId); "START_RESTRICTED" }
+       } catch (_: Exception) {
+        if(NoiseState.controlToken==token){NoiseState.controlToken=if(NoiseState.running)previousToken else null;NoiseState.measurementPurpose=previousPurpose;NoiseState.status=if(NoiseState.running)previousStatus else "START_RESTRICTED"}
+        NoiseState.audit(context, "START_RESTRICTED", runId); "START_RESTRICTED"
+       }
+      }
 
     }
   }
