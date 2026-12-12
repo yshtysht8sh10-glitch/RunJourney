@@ -19,9 +19,9 @@ class SensorCommandCleanupTest {
  private val context get() = object: ContextWrapper(RuntimeEnvironment.getApplication()) {
   override fun getPackageName() = "app.runjourney.mobile.test"
  }
- private fun field(name:String)=SensorDiagnostics::class.java.getDeclaredField(name).apply{isAccessible=true}
- private fun set(name:String,value:Any?) { field(name).set(null,value) }
- private fun drain() { shadowOf((field("handler").get(null) as Handler).looper).idle() }
+ private fun field(name:String)=SensorDiagnosticEngine::class.java.getDeclaredField(name).apply{isAccessible=true}
+ private fun set(name:String,value:Any?) { field(name).set(SensorDiagnostics,value) }
+ private fun drain() { shadowOf((field("handler").get(SensorDiagnostics) as Handler).looper).idle() }
  private lateinit var owner:MeasurementOwnership
  private lateinit var binding:JSONObject
  @Before fun setup() {
@@ -39,12 +39,12 @@ class SensorCommandCleanupTest {
   val request=JSONObject().put("sessionId","new-cycling").put("purpose","cycling").put("profileVersion",1).put("databaseKey","runjourney-cycling.sqlite").put("startedAt",2000)
   val next=JSONObject(owner.command("claim",request.toString())).getJSONObject("binding")
   owner.command("activate",next.toString());drain()
-  assertEquals("RUN_FINISH",field("endReason").get(null))
-  assertNotEquals("RECORDING",field("state").get(null))
+  assertEquals("RUN_FINISH",field("endReason").get(SensorDiagnostics))
+  assertNotEquals("RECORDING",field("state").get(SensorDiagnostics))
  }
  @Test fun oldEndCannotCloseAReplacedDiagnosticSessionEvenWithTheSameRunId() {
   assertTrue(SensorDiagnostics.control(context,"endRun","old-running"))
   set("session","replacement-sensor");drain()
-  assertEquals("RECORDING",field("state").get(null));assertEquals("",field("endReason").get(null))
+  assertEquals("RECORDING",field("state").get(SensorDiagnostics));assertEquals("",field("endReason").get(SensorDiagnostics))
  }
 }

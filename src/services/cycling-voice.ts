@@ -22,13 +22,13 @@ function createContext(runId:string,generation:number):Context {
  // eslint-disable-next-line @typescript-eslint/no-require-imports
  const native=require('../../modules/run-announcer').default as typeof import('../../modules/run-announcer').default;
  let context:Context|undefined;
- const report=(error:unknown)=>{if(context)context.restored=undefined;diagnosticLog('ACTIVITY_VOICE_BINDING',`${runId}:voice:${Date.now()}`,String(error),{runId,activity:'cycling',generation});};
+ const report=(error:unknown)=>{if(context)context.restored=undefined;diagnosticLog('ACTIVITY_VOICE_BINDING',`${runId}:voice:${Date.now()}`,String(error),{runId,activity:'cycling',generation},'cycling');};
  const scope=createActivityAnnouncer('cycling',native,()=>MeasurementOwnership.read(),report);
  const announcer=()=>scope.forRun(runId,generation),settings=CyclingActivitySettings;
- const cues=createGoalCues({repository:CyclingRepository.repository,settings:settings.cues,open:cyclingDatabase,policy:CYCLING_PROFILE.distance,announcer});
+ const cues=createGoalCues({repository:CyclingRepository.repository,settings:settings.cues,open:cyclingDatabase,policy:CYCLING_PROFILE.distance,diagnosticPurpose:'cycling',announcer});
  const voice=createActivityVoice({repository:CyclingRepository.repository,storage:settings.storage,clockSettings:settings.clock,
   warningSettings:settings.warning,cueSettings:settings.cues,cues,audio:CyclingAdaptiveAudio,announcer,
-  distancePolicy:CYCLING_PROFILE.distance,pacePolicy:CYCLING_PROFILE.pace,defaultItems:{...DEFAULT_VOICE_ITEMS,speed:CYCLING_PROFILE.voice.defaultSpeed},speedBasis:CYCLING_PROFILE.voice.speedBasis});
+  diagnosticPurpose:'cycling',distancePolicy:CYCLING_PROFILE.distance,pacePolicy:CYCLING_PROFILE.pace,defaultItems:{...DEFAULT_VOICE_ITEMS,speed:CYCLING_PROFILE.voice.defaultSpeed},speedBasis:CYCLING_PROFILE.voice.speedBasis});
  context={runId,generation,voice,cues,scope};return context;
 }
 async function contextFor(run:ActiveRun|RunRecord,terminal=false) {

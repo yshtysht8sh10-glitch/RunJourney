@@ -17,7 +17,7 @@ class DiagnosticVoiceQueueTest {
   private lateinit var service: RunAnnouncerService
   private fun set(name: String, value: Any?) { service.javaClass.getDeclaredField(name).apply { isAccessible=true }.set(service,value) }
   private fun get(name: String) = service.javaClass.getDeclaredField(name).apply { isAccessible=true }.get(service)
-  private fun sensor(name: String, value: String) { SensorDiagnostics.javaClass.getDeclaredField(name).apply { isAccessible=true }.set(SensorDiagnostics,value) }
+  private fun sensor(name: String, value: String) { SensorDiagnosticEngine::class.java.getDeclaredField(name).apply { isAccessible=true }.set(SensorDiagnostics,value) }
   @Suppress("UNCHECKED_CAST") private fun queue() = get("messages") as MutableList<JSONObject>
   private fun call(name: String, text: String) = service.javaClass.getDeclaredMethod(name,String::class.java).apply { isAccessible=true }.invoke(service,text)
   private fun feedback(id: String, kind: String = "BEGIN_SAVED") = JSONObject().put("id",id).put("type",DiagnosticFeedbackPolicy.TYPE)

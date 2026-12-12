@@ -1,3 +1,4 @@
+import {activityVoiceId} from '@/services/activity-announcer';
 import {useActivityResourceBlocked} from '@/components/activity-environment';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
@@ -58,9 +59,9 @@ function EnabledDiagnostics(){
     voiceExportLock.current = true; setExportingVoice(true);
     try {
       const full = await VoiceAnnouncement.debugLog(20000);
-      const summary = summarizeStopLatency(JSON.parse(full), run?.id);
+      const summary = summarizeStopLatency(JSON.parse(full), run?activityVoiceId(kind,run.id):undefined);
       setLatency(summary);
-      await exportVoiceLog(JSON.stringify({ version: 2, entries: JSON.parse(full), verification: verifyVoiceLog(full), latencySummary: summary, fieldSummary: run ? summarizeFieldRun(JSON.parse(full), run.id) : null, noise: AdaptiveAudio.diagnostics() }));
+      await exportVoiceLog(JSON.stringify({ version: 2, entries: JSON.parse(full), verification: verifyVoiceLog(full), latencySummary: summary, fieldSummary: run ? summarizeFieldRun(JSON.parse(full), activityVoiceId(kind,run.id)) : null, noise: AdaptiveAudio.diagnostics() }));
     } catch (e) { Alert.alert('出力できませんでした', String(e)); }
     finally { voiceExportLock.current = false; setExportingVoice(false); }
   };
@@ -72,7 +73,7 @@ function EnabledDiagnostics(){
       {isStandaloneTest() && <Pressable style={styles.button} onPress={() => router.push(activityRoute(kind,'marker-poc'))}><Text style={styles.text}>実停止マーカー（OpenComm2 Test PoC）</Text></Pressable>}
     </View>
     <ScrollView contentContainerStyle={styles.content}>
-    <Pressable onPress={() => id ? router.replace({ pathname: '/run-detail', params: { id } }) : router.replace('/settings')} style={styles.button}><Text style={styles.text}>‹ 戻る</Text></Pressable>
+    <Pressable onPress={() => id ? router.replace(activityRoute(kind,'run-detail',{id})) : router.replace(activityRoute(kind,'settings'))} style={styles.button}><Text style={styles.text}>‹ 戻る</Text></Pressable>
     {!isStandaloneTest() ? <Text style={styles.text}>Standalone Test版専用です。</Text> : <>
       <DetectorJournalDetails buildGitHash={String(Constants.expoConfig?.extra?.buildGitHash ?? 'unknown')} />
       <CompactVoiceDiagnostics runId={run?.id} />
@@ -81,7 +82,7 @@ function EnabledDiagnostics(){
       <Pressable accessibilityRole="button" disabled={exportingVoice} style={styles.button} onPress={exportVoice}><Text style={styles.text}>{exportingVoice ? '音声ログを出力中…' : '音声ログ JSONをExport'}</Text></Pressable>
       <Pressable accessibilityRole="button" disabled={exportingVoice} style={styles.button} onPress={() => {
         setExportingVoice(true);
-        void VoiceAnnouncement.debugLog(20000).then(text => setLatency(summarizeStopLatency(JSON.parse(text), run?.id)))
+        void VoiceAnnouncement.debugLog(20000).then(text => setLatency(summarizeStopLatency(JSON.parse(text), run?activityVoiceId(kind,run.id):undefined)))
           .catch(error => Alert.alert('集計できませんでした', String(error))).finally(() => setExportingVoice(false));
       }}><Text style={styles.text}>停止・通知の遅延サマリーを集計</Text></Pressable>
       {latency && <Text selectable style={styles.log}>{JSON.stringify({ stages: latency.stages, reasons: latency.reasons, candidateCount: latency.candidates.length, limitations: latency.limitations, noise: AdaptiveAudio.diagnostics() }, null, 2)}</Text>}

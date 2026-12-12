@@ -26,67 +26,123 @@ import expo.modules.kotlin.Promise
 class RunMarkerService : Service() {
   companion object {
     private const val PACKAGE = "app.runjourney.mobile.test"
-    private const val ALIAS = "RunJourney.Test.RunMarkers.v1"
     private val worker = ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(64))
-    @Volatile private var state = "OFF"
-    @Volatile private var count = 0
-    private val rejected = java.util.concurrent.atomic.AtomicInteger()
-    @Volatile private var received = 0
-    @Volatile private var lastResult = "NONE"
-    @Volatile private var mode = ""
-    @Volatile private var lastLabel = ""
-    @Volatile private var lastAt = 0L
-    @Volatile private var failure = ""
-    @Volatile private var endReason = ""
-    @Volatile private var ready = false
-    @Volatile private var alive = false
-    @Volatile private var activeToken = ""
-    @Volatile private var failNextAck = false
-    fun protocolActive() = mode == "protocol" && state in listOf("STARTING", "RECORDING")
-    fun activeSessionId() = if (active()) activeToken else ""
-    fun lastSessionId() = activeToken
-    fun active() = state in listOf("STARTING", "RECORDING", "CLOSING")
-    private fun acceptanceReason() = MarkerAcceptance.reason(state, ready, mode == "protocol", SensorDiagnostics.recording(), count)
-    private fun test(c: Context) = c.packageName == PACKAGE
-    fun control(c: Context, action: String): Boolean = LegacyMeasurementControl.run(c, false) { state -> controlAccepted(c, action, state) }
-    private fun controlAccepted(c: Context, action: String, controlState: JSONObject): Boolean {
-      if (test(c) && action == "testAckFailure") {
-        if (!protocolActive() || !ready) return false
-        failNextAck = true
-        DiagnosticAudit.record(c, "TEST_MARKER_ACK_FAILURE_ARMED", SensorDiagnostics.associatedRunId(), activeToken)
-        return true
-      }
-      if (!test(c) || action !in listOf("trial", "field", "protocol", "off")) return false
-      if (action != "off" && (alive || state in listOf("STARTING", "RECORDING", "CLOSING"))) return false
-      val intent = Intent(c, RunMarkerService::class.java).putExtra("action", action)
-      if (action == "off" && state !in listOf("STARTING", "RECORDING")) return true
-      c.startForegroundService(LegacyMeasurementControl.stamp(intent, controlState)); return true
+    private val reservationLock=Any()
+    private val states=mutableMapOf("running" to MarkerSessionState("running"),"cycling" to MarkerSessionState("cycling"))
+    private var reserved:MarkerSessionState?=null
+    internal fun stateFor(purpose:String):MarkerSessionState=synchronized(reservationLock){states[purpose]?:error("Diagnostic purpose")}
+    private fun test(c:Context)=c.packageName==PACKAGE
+    private fun busy(s:MarkerSessionState)=s.state in listOf("STARTING","RECORDING","CLOSING")
+    fun protocolActive(purpose:String="running")=stateFor(purpose).let{it.mode=="protocol"&&it.state in listOf("STARTING","RECORDING")}
+    fun activeSessionId(purpose:String="running")=stateFor(purpose).let{if(busy(it))it.token else ""}
+    fun lastSessionId(purpose:String="running")=stateFor(purpose).token
+    fun active(purpose:String="running")=busy(stateFor(purpose))
+    private fun acceptanceReason(s:MarkerSessionState):String {
+      val sensor=SensorDiagnostics.forPurpose(s.purpose)
+      if(s.mode=="protocol"&&s.boundSensorSession.isNotBlank()&&s.boundSensorSession!=sensor.associatedSessionId())return "SENSOR_SESSION_CHANGED"
+      return MarkerAcceptance.reason(s.state,s.ready,s.mode=="protocol",sensor.recording(),s.count)
     }
-    fun stats(c: Context): String = if (!test(c)) JSONObject().put("state", "UNAVAILABLE").toString() else JSONObject()
-      .put("state", state).put("count", count).put("mode", mode).put("lastLabel", lastLabel)
-      .put("received", received).put("rejected", rejected.get()).put("lastResult", lastResult)
-      .put("accepting", acceptanceReason() == "ACCEPTING").put("acceptanceReason", acceptanceReason()).put("sessionId", activeToken)
-      .put("lastReceivedAt", lastAt).put("failure", failure).put("endReason", endReason).put("ready", ready).put("physicalPressTimeMeasured", false).toString()
-    private fun key(): SecretKey {
-      val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-      (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
-      return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-        init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-          .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-          .setRandomizedEncryptionRequired(true).build())
+    fun control(c:Context,action:String,purpose:String="running"):Boolean {
+      if(!test(c)||action !in listOf("trial","field","protocol","off","testAckFailure"))return false
+      stateFor(purpose) // validate before filesystem/service selection
+      if(action=="off")return dispatchControl(c,action,purpose,null)
+      return LegacyMeasurementControl.forPurpose(c,purpose,false){owner->dispatchControl(c,action,purpose,owner)}
+    }
+    private fun dispatchControl(c:Context,action:String,purpose:String,owner:JSONObject?):Boolean=synchronized(reservationLock){
+      val previous=stateFor(purpose)
+      if(action=="testAckFailure"){
+        if(!protocolActive(purpose)||!previous.ready)return@synchronized false
+        previous.failNextAck=true
+        DiagnosticAudit.forPurpose(purpose).record(c,"TEST_MARKER_ACK_FAILURE_ARMED",SensorDiagnostics.forPurpose(purpose).associatedRunId(),previous.token)
+        return@synchronized true
+      }
+      val target=if(action=="off") {
+        if(reserved!==previous||previous.state !in listOf("STARTING","RECORDING"))return@synchronized true
+        previous
+      }else{
+        if(reserved!=null)return@synchronized false
+        MarkerSessionState(purpose,UUID.randomUUID().toString()).also{
+          it.state="STARTING";it.mode=action;it.controlGeneration=LegacyMeasurementControl.generation(requireNotNull(owner));it.unbound=owner.isNull("binding")
+          states[purpose]=it;reserved=it
+        }
+      }
+      val intent=Intent(c,RunMarkerService::class.java).putExtra("action",action).putExtra("markerPurpose",purpose).putExtra("markerToken",target.token)
+      try{c.startForegroundService(intent);true}catch(_:Exception){
+        if(action!="off"&&reserved===target){reserved=null;states[purpose]=previous}
+        false
+      }
+    }
+    fun stats(c:Context,purpose:String="running"):String {
+      if(!test(c))return JSONObject().put("state","UNAVAILABLE").toString()
+      val s=stateFor(purpose)
+      return JSONObject().put("state",s.state).put("count",s.count).put("mode",s.mode).put("lastLabel",s.lastLabel)
+        .put("received",s.received).put("rejected",s.rejected.get()).put("lastResult",s.lastResult)
+        .put("accepting",acceptanceReason(s)=="ACCEPTING").put("acceptanceReason",acceptanceReason(s)).put("sessionId",s.token)
+        .put("lastReceivedAt",s.lastAt).put("failure",s.failure).put("endReason",s.endReason).put("ready",s.ready).put("physicalPressTimeMeasured",false).toString()
+    }
+    private fun prefs(purpose:String)=if(purpose=="running")"runjourney-markers" else "runjourney-cycling-markers-v40"
+    private fun root(c:Context,purpose:String)=File(c.noBackupFilesDir,if(purpose=="running")"run-markers-v1" else "run-markers-cycling-v1")
+    private fun totalUsed(c:Context)=listOf("running","cycling").sumOf{root(c,it).listFiles()?.sumOf{file->file.length()}?:0L}
+    private fun key(purpose:String):SecretKey {
+      val alias=if(purpose=="running")"RunJourney.Test.RunMarkers.v1" else "RunJourney.Test.RunMarkers.Cycling.v40"
+      val store=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
+      (store.getKey(alias,null) as? SecretKey)?.let{return it}
+      return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore").apply{
+        init(KeyGenParameterSpec.Builder(alias,KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+          .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setRandomizedEncryptionRequired(true).build())
       }.generateKey()
     }
-    fun read(c: Context, promise: Promise) {
-      if (!test(c)) { promise.reject("TEST_ONLY", "Test only", null); return }
-      try { worker.execute {
-        try {
-          val name = c.getSharedPreferences("runjourney-markers", 0).getString("last", "") ?: ""
-          check(name.matches(Regex("[0-9a-f-]{36}\\.jsonl"))) { "No marker recording" }
-          promise.resolve(MarkerLog.read(File(c.noBackupFilesDir, "run-markers-v1/$name"), key()).toString())
-        } catch (e: Exception) { promise.reject("MARKER_READ", e.message, e) }
-      } } catch (e: Exception) { promise.reject("MARKER_BUSY", e.message, e) }
+    fun read(c:Context,promise:Promise,purpose:String="running"){
+      if(!test(c)){promise.reject("TEST_ONLY","Test only",null);return}
+      stateFor(purpose)
+      try{worker.execute{try{
+        val name=c.getSharedPreferences(prefs(purpose),0).getString("last","")?:""
+        check(name.matches(Regex("[0-9a-f-]{36}\\.jsonl"))){"No marker recording"}
+        promise.resolve(MarkerLog.read(File(root(c,purpose),name),key(purpose)).toString())
+      }catch(e:Exception){promise.reject("MARKER_READ",e.message,e)}}}catch(e:Exception){promise.reject("MARKER_BUSY",e.message,e)}
     }
   }
+  private var ownStatus:MarkerSessionState?=null
+  private val own get()=requireNotNull(ownStatus)
+  private val diagnosticPurpose get()=own.purpose
+  private val activeToken get()=own.token
+  private val rejected get()=own.rejected
+  private var state:String
+    get()=own.state
+    set(value){own.state=value}
+  private var count:Int
+    get()=own.count
+    set(value){own.count=value}
+  private var received:Int
+    get()=own.received
+    set(value){own.received=value}
+  private var lastResult:String
+    get()=own.lastResult
+    set(value){own.lastResult=value}
+  private var mode:String
+    get()=own.mode
+    set(value){own.mode=value}
+  private var lastLabel:String
+    get()=own.lastLabel
+    set(value){own.lastLabel=value}
+  private var lastAt:Long
+    get()=own.lastAt
+    set(value){own.lastAt=value}
+  private var failure:String
+    get()=own.failure
+    set(value){own.failure=value}
+  private var endReason:String
+    get()=own.endReason
+    set(value){own.endReason=value}
+  private var ready:Boolean
+    get()=own.ready
+    set(value){own.ready=value}
+  private var alive:Boolean
+    get()=own.alive
+    set(value){own.alive=value}
+  private var failNextAck:Boolean
+    get()=own.failNextAck
+    set(value){own.failNextAck=value}
   private val handler = Handler(Looper.getMainLooper())
   private val keys = MarkerKeys()
   private var session: MediaSession? = null
@@ -98,18 +154,19 @@ class RunMarkerService : Service() {
   private var sessionCount = 0
   @Volatile private var destroyed = false
   private fun audit(event: String, data: JSONObject = JSONObject(), seal: Boolean = false) {
-    DiagnosticAudit.record(applicationContext, event, if (event == "MARKER_START") "" else SensorDiagnostics.associatedRunId(), recording,
-      data.put("sensorSessionId", SensorDiagnostics.associatedSessionId()), seal)
+    val run=if(event=="MARKER_START") "" else own.boundRunId.ifBlank{if(owns())SensorDiagnostics.forPurpose(diagnosticPurpose).associatedRunId() else ""}
+    val sensor=own.boundSensorSession.ifBlank{if(owns())SensorDiagnostics.forPurpose(diagnosticPurpose).associatedSessionId() else ""}
+    DiagnosticAudit.forPurpose(diagnosticPurpose).record(applicationContext,event,run,recording,data.put("sensorSessionId",sensor),seal)
   }
-  private fun owns() = !destroyed && recording == activeToken
+  private fun owns() = !destroyed && ownStatus!=null && synchronized(reservationLock){reserved===ownStatus} && recording == activeToken
   private fun feedback(kind: String, identity: String, data: JSONObject = JSONObject()) {
-    if (sessionMode != "protocol") return
+    if (sessionMode != "protocol" || !owns()) return
     DiagnosticFeedback.emit(applicationContext, kind, "$recording:$identity",
-      data.optString("runId", SensorDiagnostics.associatedRunId()),
-      data.optString("sensorSessionId", SensorDiagnostics.associatedSessionId()),
-      JSONObject(data.toString()).put("markerSessionId", recording))
+      data.optString("runId", SensorDiagnostics.forPurpose(diagnosticPurpose).associatedRunId()),
+      data.optString("sensorSessionId", SensorDiagnostics.forPurpose(diagnosticPurpose).associatedSessionId()),
+      JSONObject(data.toString()).put("markerSessionId", recording),diagnosticPurpose)
   }
-  override fun onCreate() { super.onCreate(); alive = true }
+  override fun onCreate() { super.onCreate() }
   private fun bluetoothOutput(device: AudioDeviceInfo) = device.isSink && device.type in listOf(
     AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET)
   private val routeMonitor by lazy { MarkerRouteMonitor(
@@ -129,13 +186,22 @@ class RunMarkerService : Service() {
     .put("uptime", SystemClock.uptimeMillis())
   private var acceptedControlStart = false
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    var admitted = false
-    val result = LegacyMeasurementControl.forPurpose(this, "running", START_NOT_STICKY, LegacyMeasurementControl.expected(intent)) {
-      admitted = true; onAcceptedStartCommand(intent, flags, startId)
+    val purpose=intent?.getStringExtra("markerPurpose")?:"running"
+    val token=intent?.getStringExtra("markerToken")?:""
+    val target=synchronized(reservationLock){reserved?.takeIf{it.purpose==purpose&&it.token==token}}
+    if(target==null){if(!acceptedControlStart)stopSelf(startId);return START_NOT_STICKY}
+    if(intent?.getStringExtra("action")=="off"){
+      if(ownStatus==null)ownStatus=target
+      if(ownStatus===target){alive=true;onAcceptedStartCommand(intent,flags,startId)}
+      return START_NOT_STICKY
     }
-    // A newly-created, rejected foreground service must not hit Android's
-    // foreground deadline. Never stop an existing other-purpose service.
-    if (!admitted && !acceptedControlStart) stopSelf()
+    var admitted=false
+    val result=LegacyMeasurementControl.forPurpose(this,purpose,START_NOT_STICKY){owner->
+      val generation=LegacyMeasurementControl.generation(owner)
+      if(!target.acceptsGeneration(generation,!owner.isNull("binding")))START_NOT_STICKY
+      else{admitted=true;ownStatus=target;alive=true;onAcceptedStartCommand(intent,flags,startId)}
+    }
+    if(!admitted){synchronized(reservationLock){if(reserved===target){target.state="FAILED";target.failure="OWNER_CHANGED_BEFORE_SERVICE_START";reserved=null}};if(!acceptedControlStart)stopSelf(startId)}
     return result
   }
   private fun onAcceptedStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -151,21 +217,20 @@ class RunMarkerService : Service() {
     sessionMode = mode
     if (mode !in listOf("trial", "field", "protocol")) { stopSelf(); return START_NOT_STICKY }
     state = "STARTING"; count = 0; rejected.set(0); received = 0; lastResult = "PREPARING"; lastLabel = ""; lastAt = 0; failure = ""; endReason = ""; ready = false; failNextAck = false
-    recording = UUID.randomUUID().toString()
-    activeToken = recording
+    recording = activeToken
     audit("MARKER_START", data = JSONObject().put("mode", mode))
     val token = recording
     lock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RunJourney:MarkerPoC")
       .apply { acquire(if (mode == "trial") 910000 else 10810000) }
     try { worker.execute {
       try {
-        val root = File(noBackupFilesDir, "run-markers-v1")
-        check((root.listFiles()?.sumOf { it.length() } ?: 0) < 10_000_000) { "Marker total capacity" }
+        val root = root(this,diagnosticPurpose)
+        check(totalUsed(this) < 10_000_000) { "Marker total capacity" }
         val file = File(root, "$token.jsonl")
-        log = MarkerLog(file, key()).also { it.append("START", stamp().put("mode", sessionMode).put("simulation", sessionMode == "trial")
+        log = MarkerLog(file, key(diagnosticPurpose),totalUsage={totalUsed(this)}).also { it.append("START", stamp().apply{if(diagnosticPurpose!="running")put("activity",diagnosticPurpose)}.put("mode", sessionMode).put("simulation", sessionMode == "trial")
           .put("association", "independent session; match to RUN by time after recording")
           .put("labelSource", "USER_BUTTON_NOT_GPS").put("physicalPressTimeMeasured", false)) }
-        getSharedPreferences("runjourney-markers", 0).edit().putString("last", file.name).commit()
+        getSharedPreferences(prefs(diagnosticPurpose), 0).edit().putString("last", file.name).commit()
         handler.post { if (owns() && recording == token && state == "STARTING") { state = "RECORDING"; activate() } }
       } catch (e: Exception) { fail(e) }
     } } catch (e: Exception) { fail(e) }
@@ -174,11 +239,11 @@ class RunMarkerService : Service() {
     return START_NOT_STICKY
   }
   private fun fail(e: Exception) {
-    if (activeToken != recording) return
+    if (!owns()) return
     lastResult = "SAVE_OR_SERVICE_FAILED"
     audit("MARKER_FAILED", data = JSONObject().put("reason", e.javaClass.simpleName))
     failure = e.javaClass.simpleName + ":" + (e.message ?: "")
-    SensorDiagnostics.markerFailure(applicationContext, e.javaClass.simpleName)
+    SensorDiagnostics.forPurpose(diagnosticPurpose).markerFailure(applicationContext, e.javaClass.simpleName)
     feedback("MARKER_FAILED", "service-failed", JSONObject().put("reason", e.javaClass.simpleName))
     state = "FAILED"; handler.post { if (owns()) stopSelf() }
   }
@@ -222,11 +287,12 @@ class RunMarkerService : Service() {
     } catch (e: Exception) { fail(e) }
   }
   private fun marker(data: JSONObject, mediaDecision: String = "ACCEPTED") {
+    if(!owns()){audit("MARKER_STALE_CALLBACK",JSONObject(data.toString()).put("reason","SESSION_REPLACED_OR_DESTROYED"));return}
     received++; lastAt = data.getLong("wall")
-    data.put("runId", SensorDiagnostics.associatedRunId()).put("sensorSessionId", SensorDiagnostics.associatedSessionId())
+    data.put("runId", SensorDiagnostics.forPurpose(diagnosticPurpose).associatedRunId()).put("sensorSessionId", SensorDiagnostics.forPurpose(diagnosticPurpose).associatedSessionId())
       .put("markerSessionId", recording).put("receivedCount", received)
       .put("mediaSessionResult", data.optString("mediaSessionResult", "TRANSPORT_CALLBACK"))
-    val reason = if (mediaDecision != "ACCEPTED") mediaDecision else acceptanceReason()
+    val reason = if (mediaDecision != "ACCEPTED") mediaDecision else acceptanceReason(own)
     if (!owns() || reason != "ACCEPTING") {
       rejected.incrementAndGet(); lastResult = "REJECTED:" + reason
       val rejection = JSONObject(data.toString()).put("reason", reason).put("receivedCount", received).put("acceptedCount", count).put("rejectedCount", rejected.get())
@@ -240,7 +306,8 @@ class RunMarkerService : Service() {
     try { worker.execute {
       try {
         // Recheck after queue wait; a stopped sensor cannot silently advance the protocol.
-        if (sessionMode == "protocol" && (!SensorDiagnostics.recording() || sessionCount >= 20)) {
+        if(!owns()){audit("MARKER_REJECTED",JSONObject(data.toString()).put("reason","SESSION_REPLACED_OR_DESTROYED"));return@execute}
+        if (sessionMode == "protocol" && (!SensorDiagnostics.forPurpose(diagnosticPurpose).recording() || data.optString("sensorSessionId")!=SensorDiagnostics.forPurpose(diagnosticPurpose).associatedSessionId() || own.boundSensorSession.isNotBlank()&&own.boundSensorSession!=data.optString("sensorSessionId") || sessionCount >= 20)) {
           rejected.incrementAndGet(); lastResult = "REJECTED:STATE_CHANGED_BEFORE_SAVE"
           log!!.append("REJECTED", data.put("reason", "STATE_CHANGED_BEFORE_SAVE"))
           audit("MARKER_REJECTED", data = data)
@@ -264,7 +331,16 @@ class RunMarkerService : Service() {
             val kind = DiagnosticFeedbackPolicy.savedKind(label, true)
             if (kind.isNotEmpty()) feedback(kind, "press:" + data.getInt("receivedCount"), JSONObject(data.toString()).put("ackPersisted", true))
           })
-        if (sessionMode == "protocol") SensorDiagnostics.marker(applicationContext, data)
+        if (sessionMode == "protocol") {
+          val sensor=SensorDiagnostics.forPurpose(diagnosticPurpose)
+          if(owns() && sensor.recording() && sensor.associatedRunId()==data.optString("runId") && sensor.associatedSessionId()==data.optString("sensorSessionId")) {
+            own.boundRunId=data.optString("runId");own.boundSensorSession=data.optString("sensorSessionId")
+            sensor.marker(applicationContext, data)
+          } else {
+            DiagnosticAudit.forPurpose(diagnosticPurpose).record(applicationContext,"MARKER_LABEL_TRANSFER_REJECTED",data.optString("runId"),data.optString("sensorSessionId"),
+              JSONObject(data.toString()).put("reason","STATE_CHANGED_AFTER_SAVE").put("ackPersisted",true))
+          }
+        }
         sessionCount++
         if (owns()) { count = sessionCount; lastLabel = label; lastAt = data.getLong("wall"); lastResult = "SAVED:" + label }
         audit("MARKER_SAVED",
@@ -290,6 +366,7 @@ class RunMarkerService : Service() {
   }
   override fun onDestroy() {
     destroyed = true
+    if(ownStatus==null){super.onDestroy();return}
     routeMonitor.stop()
     handler.removeCallbacksAndMessages(null)
     if (activeToken == recording) { ready = false; alive = false }
@@ -299,6 +376,7 @@ class RunMarkerService : Service() {
     lock?.let { if (it.isHeld) it.release() }
     if (activeToken == recording && state in listOf("RECORDING", "STARTING")) { state = "INTERRUPTED"; failure = "SERVICE_DESTROYED_NO_END" }
     audit("MARKER_SERVICE_DESTROYED", data = JSONObject().put("state", state), seal = true)
+    synchronized(reservationLock){if(reserved===ownStatus)reserved=null}
     super.onDestroy()
   }
   override fun onBind(intent: Intent?): IBinder? = null

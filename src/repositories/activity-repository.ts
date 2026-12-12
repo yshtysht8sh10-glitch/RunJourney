@@ -13,7 +13,7 @@ import { GpsObservationSession, incrementObservationCount, RawLocationObservatio
 import { validPaceState, segmentReached, createPaceAdvancer } from '@/domain/pace-workout';
 import { validFinishGoal, type FinishGoal, goalAchievement } from '@/domain/finish-goal';
 import { StopLatencyTracker, stopDecisionEvidence } from '@/domain/stop-latency';
-import { diagnosticLog } from '@/services/diagnostic-log';
+import { diagnosticLog as appendDiagnostic } from '@/services/diagnostic-log';
 import { LatestCheckpoint } from './latest-checkpoint';
 import type { DetectorJournal } from '@/services/detector-journal';
 
@@ -25,6 +25,7 @@ export function createActivityRepository(database: () => Promise<SqliteStore>, o
 } = {}) {
   const journal = options.journal;
   const profile = options.profile ?? RUNNING_PROFILE;
+  const diagnosticLog:typeof appendDiagnostic=profile.purpose==='running'?appendDiagnostic:(type,id,status,data)=>appendDiagnostic(type,id,status,data,profile.purpose);
   const safelyAdvancePaceWorkout = createPaceAdvancer(profile.distance,profile.pace);
   if (!profile.features.history || !profile.databaseName) throw Error('この用途は運動履歴を保存できません');
   const effectiveDistance = (run: Parameters<typeof calculateEffectiveDistance>[0]) => calculateEffectiveDistance(run, profile.distance);

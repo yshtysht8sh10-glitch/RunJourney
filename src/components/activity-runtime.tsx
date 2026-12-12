@@ -28,7 +28,7 @@ export type ActivityDiagnosticPorts=Readonly<{
  sensor:typeof SensorDiagnostics;journal:typeof DetectorJournal;allowed:typeof detectorJournalAllowed;
  journalNative:typeof detectorJournalNative;replay:typeof replayLocalDetectorJournal;
  native:()=>typeof import('../../modules/run-announcer').default;
- voice:typeof VoiceAnnouncement;cues:typeof GoalCues;audio:typeof AdaptiveAudio;
+ voice:Pick<typeof VoiceAnnouncement,'debugLog'|'diagnostics'|'previewRunNotice'>;cues:Pick<typeof GoalCues,'probe'|'preview'>;audio:typeof AdaptiveAudio;
  runProbe:typeof runDetectorDeviceProbe;verifyProbes:typeof verifyStoredDetectorDeviceProbes;
 }>;
 

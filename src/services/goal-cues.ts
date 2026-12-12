@@ -8,7 +8,7 @@ import { RunRepository } from '../repositories/run-repository';
 import { database } from '../repositories/database';
 import type { SqliteStore } from '../repositories/sqlite-store';
 import { GoalCueSettings } from '../repositories/goal-cue-settings';
-import { diagnosticLog } from './diagnostic-log';
+import { diagnosticLog as appendDiagnostic } from './diagnostic-log';
 import type { DistancePolicy } from '../domain/measurement-profile';
 const native=()=>Platform.OS==='android'?
  // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -28,7 +28,8 @@ export function cueContext(run:ActiveRun,settings:CueSettings,now:number,policy?
   revision:s.revision,kind:s.kind,remaining,label:cueLabel(remaining),deadline: s.kind==='time'&&s.running?now+remaining*1000:0,
   suppressWarning:s.enabled&&settings.countdown&&remaining>0&&remaining<=(s.kind==='distance'?200:60)};
 }
-export function createGoalCues(ports:{repository:Pick<typeof RunRepository,'getActiveRun'>;settings:typeof GoalCueSettings;open:()=>Promise<SqliteStore>;policy?:DistancePolicy;announcer?:typeof native}) {
+export function createGoalCues(ports:{repository:Pick<typeof RunRepository,'getActiveRun'>;settings:typeof GoalCueSettings;open:()=>Promise<SqliteStore>;policy?:DistancePolicy;diagnosticPurpose?:import('../domain/measurement-profile').MeasurementPurpose;announcer?:typeof native;probe?:(kind:'distance'|'time')=>Promise<void>}) {
+const diagnosticLog:typeof appendDiagnostic=ports.diagnosticPurpose&&ports.diagnosticPurpose!=='running'?(type,id,status,data)=>appendDiagnostic(type,id,status,data,ports.diagnosticPurpose):appendDiagnostic;
 const cueNativePort=ports.announcer??native;
 let pending:string|undefined,inFlight:Promise<void>|undefined;
 const endedRuns=new Set<string>();
@@ -39,7 +40,7 @@ const GoalCues={
  async probe(kind:'distance'|'time'){
   if(previewing)throw Error('試聴が終了するまでお待ちください');
   previewing=true;
-  try{const {runCueProbe}=await import('./goal-cue-probe');await runCueProbe(kind);}
+  try{if(ports.probe)await ports.probe(kind);else{const {runCueProbe}=await import('./goal-cue-probe');await runCueProbe(kind);}}
   finally{previewing=false;}
  },
  async preview(kind:'half-distance'|'half-time'|'countdown-distance'|'countdown-time') {

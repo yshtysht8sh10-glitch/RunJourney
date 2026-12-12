@@ -1,3 +1,4 @@
+import {CyclingSensorDiagnostics} from './cycling-sensor-diagnostics';
 import { CYCLING_PROFILE } from '@/domain/measurement-profile';
 import { CyclingRepository } from '@/repositories/cycling-repository';
 import { CyclingSettingsRepository, validateCyclingSettings } from '@/repositories/cycling-settings';
@@ -17,9 +18,8 @@ const service=createActivityService({
  runSettings:CyclingActivitySettings.run,paceSettings:CyclingActivitySettings.pace,
  clockSettings:CyclingActivitySettings.clock,finishSettings:CyclingActivitySettings.finish,
  voice:CyclingServiceVoice,audio:CyclingAdaptiveAudio,finishClock:createFinishClock(true),
- // Native sensor/marker binding is added in H4/F4. Never consume Running's
- // singleton ARMED state for a Cycling session in the meantime.
- sensors:null,topSettings:TopSettingsRepository,
+ // Fixed-purpose diagnostic observer; no sensor values enter the RUN model.
+ sensors:CyclingSensorDiagnostics,topSettings:TopSettingsRepository,
  async initializeRun(run){
   const fixed=validateCyclingSettings(await CyclingSettingsRepository.get());
   return {...run,cyclingSettings:fixed,features:{...run.features!,autoStop:fixed.autoStop},

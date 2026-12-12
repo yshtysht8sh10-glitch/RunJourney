@@ -11,7 +11,34 @@ import expo.modules.kotlin.modules.ModuleDefinition
 
 class RunAnnouncerModule : Module() {
   private val maintenanceModuleId = java.util.UUID.randomUUID().toString()
+  private val journalCaptures=DiagnosticCaptureRegistry { purpose,id -> DetectorJournalStorage.activity(purpose).stopFor(id) }
+  private val diagnosticClocks=DiagnosticCaptureRegistry { purpose,token -> FinishClockService.cancelProbe(purpose,token) }
+  private val finishPulse:()->Unit={sendEvent("finishClock",emptyMap<String,Any>())}
   private val ownershipWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+  private fun openDiagnosticJournal(purpose:String):String {
+    val context=requireNotNull(appContext.reactContext)
+    val generation=checkNotNull(LegacyMeasurementControl.forPurpose<Long?>(context,purpose,null){LegacyMeasurementControl.generation(it)}){"OTHER_MEASUREMENT"}
+    // Disk/key/reader work must never retain the GPS ownership monitor.
+    val store=DetectorJournalStorage.activity(purpose)
+    val id=store.open(context)
+    val accepted=LegacyMeasurementControl.forPurpose(context,purpose,false,generation){journalCaptures.accept(purpose,id)}
+    if(!accepted){store.stopFor(id);error("DIAGNOSTIC_OWNER_OR_MODULE_CHANGED")}
+    return id
+  }
+  private fun offerDiagnosticJournal(purpose:String,captureId:String,payload:String):Boolean {
+    val context=requireNotNull(appContext.reactContext)
+    return LegacyMeasurementControl.forPurpose(context,purpose,false){state ->
+      val owner=state.optJSONObject("binding")
+      DetectorJournalStorage.activity(purpose).offerFor(captureId,payload,owner?.getString("sessionId"),owner?.getLong("generation"))
+    }
+  }
+  private fun sensorNotificationsAllowed(purpose:String):Boolean {
+    check(purpose in listOf("running","cycling"))
+    val c=requireNotNull(appContext.reactContext)
+    val channel=if(purpose=="running") "sensor-diagnostic-alerts-v36" else "sensor-diagnostic-cycling-alerts-v40"
+    return SensorDiagnostics.allowed(c) && (Build.VERSION.SDK_INT < 33 || c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&
+      c.getSystemService(android.app.NotificationManager::class.java).let { it.areNotificationsEnabled() && it.getNotificationChannel(channel)?.importance != android.app.NotificationManager.IMPORTANCE_NONE }
+  }
   private fun setFinishClock(enabled: Boolean, purpose: String) {
     val context = requireNotNull(appContext.reactContext)
     LegacyMeasurementControl.forPurpose(context, purpose, Unit) { state ->
@@ -39,19 +66,45 @@ class RunAnnouncerModule : Module() {
         catch (error: Exception) { promise.reject("ERR_MEASUREMENT_MAINTENANCE", error.message?.takeIf { it.matches(Regex("OWNERSHIP_[A-Z_]+")) } ?: "OWNERSHIP_STORAGE_FAILED", null) }
       }
     }
+    Function("activityDiagnosticClock") { action:String,purpose:String,value:String ->
+      val c=requireNotNull(appContext.reactContext)
+      check(c.packageName=="app.runjourney.mobile.test"&&purpose in listOf("running","cycling")){"Test only"}
+      if(action=="stop"){FinishClockService.cancelProbe(purpose,value);""}else{
+        check(action=="start")
+        checkNotNull(LegacyMeasurementControl.forPurpose<String?>(c,purpose,null){state ->
+          check(state.isNull("binding")){"MEASUREMENT_BUSY"}
+          val token=java.util.UUID.randomUUID().toString()
+          check(FinishClockService.reserveProbe(purpose,token)){"CLOCK_BUSY"}
+          try{
+            c.startForegroundService(LegacyMeasurementControl.stamp(Intent(c,FinishClockService::class.java),state)
+              .putExtra("previewMs",value.toLong().coerceIn(1,90000)).putExtra("journalProbe",true)
+              .putExtra("activityClockPurpose",purpose).putExtra("diagnosticClockToken",token))
+            check(diagnosticClocks.accept(purpose,token)){"DIAGNOSTIC_MODULE_CLOSED"};token
+          }catch(error:Exception){FinishClockService.cancelProbe(purpose,token);throw error}
+        }){"OTHER_MEASUREMENT"}
+      }
+    }
     Function("pacePeriodicVersion") { 1 }
     Function("pacePeriodicState") { runId: String, configKey: String ->
       PacePeriodicLedger(requireNotNull(appContext.reactContext)).state(runId, configKey)
     }
+    Function("activitySensorVersion") { 1 }
+    Function("activitySensorControl") { purpose:String,action:String,value:String ->
+      SensorDiagnostics.forPurpose(purpose).control(requireNotNull(appContext.reactContext),action,value)
+    }
+    Function("activitySensorStats") { purpose:String -> SensorDiagnostics.forPurpose(purpose).stats(requireNotNull(appContext.reactContext)) }
+    Function("activitySensorGps") { purpose:String,payload:String ->
+      val c=requireNotNull(appContext.reactContext)
+      LegacyMeasurementControl.forPurpose(c,purpose,Unit){SensorDiagnostics.forPurpose(purpose).gps(c,payload)}
+    }
+    AsyncFunction("activitySensorRead") { purpose:String -> SensorDiagnostics.forPurpose(purpose).read(requireNotNull(appContext.reactContext)) }
+    AsyncFunction("activityDiagnosticAuditRead") { purpose:String,promise:Promise -> DiagnosticAudit.forPurpose(purpose).read(requireNotNull(appContext.reactContext),promise) }
+    Function("activitySensorNotificationsAllowed") { purpose:String -> sensorNotificationsAllowed(purpose) }
     Function("sensorControl") { action: String, value: String ->
       LegacyMeasurementControl.run(requireNotNull(appContext.reactContext), false) { _ -> SensorDiagnostics.control(requireNotNull(appContext.reactContext), action, value)
       }
     }
-    Function("sensorNotificationsAllowed") {
-      val c = requireNotNull(appContext.reactContext)
-      SensorDiagnostics.allowed(c) && (Build.VERSION.SDK_INT < 33 || c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&
-        c.getSystemService(android.app.NotificationManager::class.java).let { it.areNotificationsEnabled() && it.getNotificationChannel("sensor-diagnostic-alerts-v36")?.importance != android.app.NotificationManager.IMPORTANCE_NONE }
-    }
+    Function("sensorNotificationsAllowed") { sensorNotificationsAllowed("running") }
     Function("sensorStats") { SensorDiagnostics.stats(requireNotNull(appContext.reactContext)) }
     AsyncFunction("diagnosticAuditRead") { promise: Promise -> DiagnosticAudit.read(requireNotNull(appContext.reactContext), promise) }
     Function("sensorGps") { payload: String ->
@@ -79,16 +132,40 @@ class RunAnnouncerModule : Module() {
 
       }
     }
+    Function("activityJournalVersion") { 1 }
+    AsyncFunction("activityJournalOpen") { purpose:String ->
+      openDiagnosticJournal(purpose)
+    }
+    Function("activityJournalOffer") { purpose:String,captureId:String,payload:String ->
+      offerDiagnosticJournal(purpose,captureId,payload)
+    }
+    Function("activityJournalStop") { purpose:String,captureId:String ->
+      // Cleanup of an accepted capture must survive owner release/change. The
+      // immutable purpose plus capture token cannot stop another capture.
+      DetectorJournalStorage.activity(purpose).stopFor(captureId)
+    }
+    Function("activityJournalStats") { purpose:String -> DetectorJournalStorage.activity(purpose).stats(requireNotNull(appContext.reactContext)) }
+    AsyncFunction("activityJournalRead") { action:String,purpose:String,value:String,offset:Int ->
+      val context=requireNotNull(appContext.reactContext)
+      val store=DetectorJournalStorage.activity(purpose)
+      try { when(action) {
+        "list" -> store.list(context)
+        "read" -> store.read(context,value,offset)
+        "openReader" -> store.openReader(context,value)
+        "nextPage" -> store.nextPage(context,value)
+        "closeReader" -> { store.closeReader(context,value); "{}" }
+        else -> error("Diagnostic action")
+      } } catch(_:Exception) { throw IllegalStateException("Diagnostic journal unavailable") }
+    }
     AsyncFunction("detectorJournalOpen") {
-      checkNotNull(LegacyMeasurementControl.run<String?>(requireNotNull(appContext.reactContext), null) { DetectorJournalStorage.open(requireNotNull(appContext.reactContext)) }) { "OTHER_MEASUREMENT" }
+      openDiagnosticJournal("running")
     }
     Function("detectorJournalOffer") { payload: String ->
-      LegacyMeasurementControl.run(requireNotNull(appContext.reactContext), false) { _ -> DetectorJournalStorage.offer(payload)
-      }
+      journalCaptures.capture("running")?.let{offerDiagnosticJournal("running",it,payload)}?:false
     }
     Function("detectorJournalStop") {
-      LegacyMeasurementControl.run(requireNotNull(appContext.reactContext), Unit) { _ -> DetectorJournalStorage.stop()
-      }
+      journalCaptures.capture("running")?.let{DetectorJournalStorage.activity("running").stopFor(it)}
+      Unit
     }
     AsyncFunction("detectorJournalList") { DetectorJournalStorage.list(requireNotNull(appContext.reactContext)) }
     AsyncFunction("detectorJournalRead") { id: String, offset: Int ->
@@ -123,12 +200,13 @@ class RunAnnouncerModule : Module() {
     Function("appendDiagnostic") { payload: String ->
       VoiceLogStorage.append(requireNotNull(appContext.reactContext), payload, System.currentTimeMillis())
     }
-    OnCreate { FinishClockService.pulse = { sendEvent("finishClock", emptyMap<String, Any>()) } }
+    OnCreate { FinishClockService.pulse = finishPulse }
     OnDestroy {
       MeasurementOwnership.closeModule(maintenanceModuleId)
       ownershipWorker.shutdown()
-      FinishClockService.pulse = null
-      if (appContext.reactContext?.packageName == "app.runjourney.mobile.test") DetectorJournalStorage.stop()
+      if(FinishClockService.pulse===finishPulse)FinishClockService.pulse = null
+      journalCaptures.close()
+      diagnosticClocks.close()
     }
     Function("previewFinishClock") { leaseMs: Double ->
       LegacyMeasurementControl.run(requireNotNull(appContext.reactContext), Unit) { controlState ->
@@ -153,9 +231,12 @@ class RunAnnouncerModule : Module() {
     }
     // Dispatch the tiny service intent directly; do not wait on the shared
     // async-module executor behind database/file work. Playback stays async.
+    Function("activityMarkerVersion") { 1 }
+    Function("activityMarkerControl") { purpose:String,action:String -> RunMarkerService.control(requireNotNull(appContext.reactContext),action,purpose) }
+    Function("activityMarkerStats") { purpose:String -> RunMarkerService.stats(requireNotNull(appContext.reactContext),purpose) }
+    AsyncFunction("activityMarkerRead") { purpose:String,promise:Promise -> RunMarkerService.read(requireNotNull(appContext.reactContext),promise,purpose) }
     Function("markerControl") { action: String ->
-      LegacyMeasurementControl.run(requireNotNull(appContext.reactContext), false) { _ -> RunMarkerService.control(requireNotNull(appContext.reactContext), action)
-      }
+      RunMarkerService.control(requireNotNull(appContext.reactContext),action)
     }
     Function("markerStats") { RunMarkerService.stats(requireNotNull(appContext.reactContext)) }
     AsyncFunction("markerRead") { promise: Promise -> RunMarkerService.read(requireNotNull(appContext.reactContext), promise) }

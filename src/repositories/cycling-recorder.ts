@@ -1,3 +1,4 @@
+import {CyclingDetectorJournal} from '@/services/cycling-detector-journal';
 import {cyclingRestoreMaintenance} from '@/services/restore-maintenance';
 import { CYCLING_PROFILE } from '@/domain/measurement-profile';
 import type { RawLocationObservation } from '@/utils/gps-observation';
@@ -14,7 +15,7 @@ export class CyclingRecorder {
   readonly repository: ReturnType<typeof createActivityRepository>;
   private lastView: CyclingDraft | null = null;
   constructor(open: () => Promise<SqliteStore>) {
-    this.repository = createActivityRepository(open, { profile: CYCLING_PROFILE, restoreGuard:cyclingRestoreMaintenance,
+    this.repository = createActivityRepository(open, { profile: CYCLING_PROFILE,journal:CyclingDetectorJournal, restoreGuard:cyclingRestoreMaintenance,
       validateActive: run => { validateCyclingSettings((run as CyclingDraft).cyclingSettings); } });
   }
   private view(run: ActiveRun | null) { this.lastView = run as CyclingDraft | null; return this.lastView; }

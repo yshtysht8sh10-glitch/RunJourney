@@ -25,8 +25,11 @@ internal object LegacyMeasurementControl {
   }
   fun ticket(context: Context): Long? = run<Long?>(context, null) { generation(it) }
   fun post(context: Context, handler: Handler, action: () -> Unit) {
-    val ticket = ticket(context) ?: return
-    handler.post { run(context, Unit, ticket) { action() } }
+    postForPurpose(context,"running",handler,action)
+  }
+  fun postForPurpose(context:Context,purpose:String,handler:Handler,action:()->Unit) {
+    val ticket=forPurpose<Long?>(context,purpose,null){generation(it)} ?: return
+    handler.post { forPurpose(context,purpose,Unit,ticket){action()} }
   }
   fun expected(intent: Intent?): Long? = if (intent?.hasExtra(GENERATION) == true) intent.getLongExtra(GENERATION, -1) else null
 }
