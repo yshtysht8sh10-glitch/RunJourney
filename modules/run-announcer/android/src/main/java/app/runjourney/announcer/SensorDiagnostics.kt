@@ -363,17 +363,30 @@ internal open class SensorDiagnosticEngine(private val purpose:String) : SensorE
     }
   }
   /** Independent experimental interval labels, never STOP/RESUME detector commands. */
-  fun marker(c: Context, data: JSONObject) {
+  @Synchronized fun marker(c: Context, data: JSONObject) {
     if (!allowed(c)) return
-    if (state != "RECORDING" || mode != "RUN") { audit("LABEL_REJECTED", JSONObject().put("reason", "SENSOR_NOT_RECORDING")); return }
     val copy = JSONObject(data.toString())
-    val labelSession=session
+    // Identity belongs to the saved press, never to the capture current at delivery.
+    val labelSession=copy.optString("sensorSessionId")
+    val labelRun=copy.optString("runId")
+    fun reject(reason:String) {
+      auditStore.record(c,"LABEL_REJECTED",labelRun,labelSession,JSONObject(copy.toString())
+        .put("reason",reason).put("sensorState",state))
+    }
+    if(labelSession.isBlank() || labelRun.isBlank() || session!=labelSession || runId!=labelRun) {
+      reject("MARKER_IDENTITY_MISMATCH"); return
+    }
+    if (state != "RECORDING" || mode != "RUN") { reject("SENSOR_NOT_RECORDING"); return }
     handler.post {
-      if (session!=labelSession || state != "RECORDING" || labelCount >= conditions.size * 2) { audit("LABEL_REJECTED", JSONObject().put("reason", "STATE_CHANGED_OR_COMPLETE")); return@post }
-      val trial = labelCount / 2
-      copy.put("trial", trial + 1).put("condition", conditions[trial]).put("boundary", if (labelCount % 2 == 0) "BEGIN" else "END")
-        .put("physicalTruth", "USER_REPORTED_WITH_REACTION_AND_BLUETOOTH_UNCERTAINTY")
-      labelCount++; json("LABEL", copy); audit("LABEL_QUEUED", JSONObject().put("markerIndex", copy.optInt("markerIndex")).put("boundary", copy.getString("boundary")))
+      synchronized(this) {
+        if (session!=labelSession || runId!=labelRun || state != "RECORDING" || mode!="RUN" || labelCount >= conditions.size * 2) {
+          reject("STATE_CHANGED_OR_COMPLETE"); return@synchronized
+        }
+        val trial = labelCount / 2
+        copy.put("trial", trial + 1).put("condition", conditions[trial]).put("boundary", if (labelCount % 2 == 0) "BEGIN" else "END")
+          .put("physicalTruth", "USER_REPORTED_WITH_REACTION_AND_BLUETOOTH_UNCERTAINTY")
+        labelCount++; json("LABEL", copy); audit("LABEL_QUEUED", JSONObject().put("markerIndex", copy.optInt("markerIndex")).put("boundary", copy.getString("boundary")))
+      }
     }
   }
   private fun snapshot(): JSONObject {

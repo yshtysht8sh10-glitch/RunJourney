@@ -331,7 +331,16 @@ class RunMarkerService : Service() {
             val kind = DiagnosticFeedbackPolicy.savedKind(label, true)
             if (kind.isNotEmpty()) feedback(kind, "press:" + data.getInt("receivedCount"), JSONObject(data.toString()).put("ackPersisted", true))
           })
-        if (sessionMode == "protocol") {own.boundRunId=data.optString("runId");own.boundSensorSession=data.optString("sensorSessionId");SensorDiagnostics.forPurpose(diagnosticPurpose).marker(applicationContext, data)}
+        if (sessionMode == "protocol") {
+          val sensor=SensorDiagnostics.forPurpose(diagnosticPurpose)
+          if(owns() && sensor.recording() && sensor.associatedRunId()==data.optString("runId") && sensor.associatedSessionId()==data.optString("sensorSessionId")) {
+            own.boundRunId=data.optString("runId");own.boundSensorSession=data.optString("sensorSessionId")
+            sensor.marker(applicationContext, data)
+          } else {
+            DiagnosticAudit.forPurpose(diagnosticPurpose).record(applicationContext,"MARKER_LABEL_TRANSFER_REJECTED",data.optString("runId"),data.optString("sensorSessionId"),
+              JSONObject(data.toString()).put("reason","STATE_CHANGED_AFTER_SAVE").put("ackPersisted",true))
+          }
+        }
         sessionCount++
         if (owns()) { count = sessionCount; lastLabel = label; lastAt = data.getLong("wall"); lastResult = "SAVED:" + label }
         audit("MARKER_SAVED",
