@@ -1,4 +1,6 @@
-import {RUNNING_PROFILE,type DistancePolicy} from '@/domain/measurement-profile';
+import {diagnosticMeasurementActive} from './diagnostic-idle';
+import {createDiagnosticClock} from './diagnostic-clock';
+import {RUNNING_PROFILE,type DistancePolicy,type MeasurementProfile} from '@/domain/measurement-profile';
 import { AppState } from 'react-native';
 import { DetectorJournalRecorder, DetectorJournal, detectorJournalAllowed, detectorJournalNative, replayLocalDetectorJournal } from './detector-journal';
 import { RunRepository } from '../repositories/run-repository';
@@ -38,32 +40,37 @@ export function createDetectorDeviceRunner(recorder:DetectorJournalRecorder,poli
  };
 }
 
-export async function runDetectorDeviceProbe(mode:'short'|'long'|'failure'|'paced'|'crash'|'limit',build:string){
+export function createDetectorDeviceProbes(ports:{repository:Pick<typeof RunRepository,'getActiveRun'>;journal:DetectorJournalRecorder;allowed:()=>boolean;native:typeof detectorJournalNative;replay:typeof replayLocalDetectorJournal;profile:MeasurementProfile;clock:ReturnType<typeof createDiagnosticClock>;hasActive?:()=>Promise<boolean>}){
+ const {repository:RunRepository,journal:DetectorJournal,allowed:detectorJournalAllowed,native:detectorJournalNative,replay:replayLocalDetectorJournal,profile,clock}=ports;
+ const log:typeof diagnosticLog=profile.purpose==='running'?diagnosticLog:(type,id,status,data)=>diagnosticLog(type,id,status,data,profile.purpose);
+ const active=ports.hasActive??(async()=>!!await RunRepository.getActiveRun());
+ async function runDetectorDeviceProbe(mode:'short'|'long'|'failure'|'paced'|'crash'|'limit',build:string){
  if(busy)throw Error('検証中です');
- if(!detectorJournalAllowed()||await RunRepository.getActiveRun()||DetectorJournal.status==='ARMED'||DetectorJournal.recording)throw Error('Test版・通常RUNなし・診断OFFで実行してください');
- const native=detectorJournalNative();if(native.diagnostics().running)throw Error('音声サービスの終了を待ってください');
  busy=true;let openedId='',offResult:ReturnType<ReturnType<typeof createDetectorDeviceRunner>['finish']>|undefined;
- let offerCount=0,recorder:DetectorJournalRecorder|undefined,subscription:{remove():void}|undefined;
- let clock=false;
+ let offerCount=0,recorder:DetectorJournalRecorder|undefined;
+ let clockStarted=false;
  const reportId='device-journal-'+Date.now();
  try{
+ if(!detectorJournalAllowed()||await active()||DetectorJournal.status==='ARMED'||DetectorJournal.recording)throw Error('Test版・通常RUNなし・診断OFFで実行してください');
+ const native=detectorJournalNative();if(native.diagnostics().running)throw Error('音声サービスの終了を待ってください');
+
   const total=mode==='long'?5700:mode==='paced'||mode==='crash'?25:240;
   const off=new DetectorJournalRecorder({open:async()=>'',offer:()=>true,stop:()=>undefined},()=>true);
-  const baseline=createDetectorDeviceRunner(off);for(let i=0;i<total;i++)baseline.step(mode==='paced'?'background':'active');offResult=baseline.finish();
+  const baseline=createDetectorDeviceRunner(off,profile.distance);for(let i=0;i<total;i++)baseline.step(mode==='paced'?'background':'active');offResult=baseline.finish();
   recorder=new DetectorJournalRecorder({open:async()=>{openedId=await native.detectorJournalOpen!();return openedId;},offer:payload=>{
    offerCount++;if(mode==='failure'&&offerCount===25)return false;
    return native.detectorJournalOffer!(payload);
   },stop:()=>native.detectorJournalStop!()},()=>true,mode==='limit'?0:undefined);
   await recorder.arm(build);if(recorder.status!=='ARMED')throw Error('暗号鍵/記録開始に失敗');
-  const on=createDetectorDeviceRunner(recorder),start=performance.now();let processed=0;let throttledMs=0;let firstFailureAtStep:number|undefined;let offPulses=0;let screenOffOn=0;let screenOffOff=0;const appStates:string[]=[];
+  const on=createDetectorDeviceRunner(recorder,profile.distance),start=performance.now();let processed=0;let throttledMs=0;let firstFailureAtStep:number|undefined;let offPulses=0;let screenOffOn=0;let screenOffOff=0;const appStates:string[]=[];
   if(mode==='paced'||mode==='crash'){
-   const pacedOff=createDetectorDeviceRunner(off);
+   const pacedOff=createDetectorDeviceRunner(off,profile.distance);
    await new Promise<void>((resolve,reject)=>{
     let entering=false;const began=Date.now();
-    subscription=native.addListener!('finishClock',()=>{
+    clock.start(async()=>{
      if(entering)return;entering=true;
      void (async()=>{
-      if(await RunRepository.getActiveRun())throw Error('通常RUNが開始されたため検証を停止');
+      if(await active())throw Error('通常RUNが開始されたため検証を停止');
       if(Date.now()-began>85000)throw Error('Native pulse timeout');
       const screenOff=native.detectorJournalDeviceScreen?.()===false;
       if(processed<total){
@@ -75,13 +82,13 @@ export async function runDetectorDeviceProbe(mode:'short'|'long'|'failure'|'pace
       }
      })().catch(reject).finally(()=>{entering=false;});
     });
-    native.detectorJournalDeviceClock!();clock=true;
+    clockStarted=true;
    });
-   subscription?.remove();subscription=undefined;if(mode==='paced')offResult=pacedOff.finish();
+   clock.stop();if(mode==='paced')offResult=pacedOff.finish();
   }else{
    for(let i=0;i<total;i++){
     on.step();processed++;if(firstFailureAtStep===undefined&&String(recorder.status)==='INCOMPLETE')firstFailureAtStep=processed;
-    if(i%16===15){if(await RunRepository.getActiveRun())throw Error('通常RUN開始');const waited=performance.now();await native.detectorJournalList!();throttledMs+=performance.now()-waited;await pause(0);}
+    if(i%16===15){if(await active())throw Error('通常RUN開始');const waited=performance.now();await native.detectorJournalList!();throttledMs+=performance.now()-waited;await pause(0);}
    }
   }
   const onResult=on.finish();await native.detectorJournalList!();
@@ -94,15 +101,24 @@ export async function runDetectorDeviceProbe(mode:'short'|'long'|'failure'|'pace
   const result={schema:1,mode,build,synthetic:true,scope:'observation-ingest/detector/recorder; no OS GPS, actual RUN/SQLite checkpoint or battery acceptance',processed,virtualMinutes:processed/60,elapsedMs,throttledMs,firstFailureAtStep,offPulses,screenOffOn,screenOffOff,
    off:offResult,on:onResult,matchedBaseline:offResult.digest===onResult.digest,handoffMs:recorder.handoffSummary,recorderStatus:recorder.status,bytes:session?.bytes,sealState:session?.sealState,
    estimatedBytesPerHour:session&&stats?.writtenInputs>0?session.bytes/stats.writtenInputs*3600:null,estimatedMinutesAt64MiB:session&&stats?.writtenInputs>0?64*1024*1024/(session.bytes/stats.writtenInputs)/60:null,stats,replay,legacyReplay};
-  diagnosticLog('DETECTOR_DEVICE_PROBE',reportId,'RESULT',result);return result;
+  log('DETECTOR_DEVICE_PROBE',reportId,'RESULT',result);return result;
  }catch{
-  diagnosticLog('DETECTOR_DEVICE_PROBE',reportId,'FAILED',{mode,build,synthetic:true,scope:'no raw payload or exception text'});throw Error('人工入力検証に失敗しました。通常RUNは変更していません。');
- }finally{subscription?.remove();recorder?.stop();if(clock&&!(await RunRepository.getActiveRun()))native.finishClock?.(false);busy=false;}
+  log('DETECTOR_DEVICE_PROBE',reportId,'FAILED',{mode,build,synthetic:true,scope:'no raw payload or exception text'});throw Error('人工入力検証に失敗しました。通常RUNは変更していません。');
+ }finally{try{recorder?.stop();}finally{try{if(clockStarted)clock.stop();}finally{busy=false;}}}
 }
 
-export async function verifyStoredDetectorDeviceProbes(){
- if(!detectorJournalAllowed()||await RunRepository.getActiveRun()||busy||DetectorJournal.recording)throw Error('診断OFF・通常RUNなしで確認してください');
+async function verifyStoredDetectorDeviceProbes(){
+ if(busy)throw Error('検証中です');busy=true;
+ try{
+ if(!detectorJournalAllowed()||await active()||DetectorJournal.recording)throw Error('診断OFF・通常RUNなしで確認してください');
  const native=detectorJournalNative(),sessions=JSON.parse(await native.detectorJournalList!()) as {id:string;bytes:number;sealState?:string}[];
  const rows=[];for(const s of sessions){if(s.bytes>8*1024*1024){rows.push({bytes:s.bytes,sealState:s.sealState,skipped:'LARGE_READER_COST'});continue;}try{rows.push({bytes:s.bytes,sealState:s.sealState,...await replayLocalDetectorJournal(s.id)});}catch{rows.push({bytes:s.bytes,sealState:s.sealState,complete:false,reason:'AUTHENTICATION_OR_READ_FAILED'});}}
- const result={syntheticScope:false,note:'Existing local sessions, no payload/coordinate output',rows};diagnosticLog('DETECTOR_DEVICE_PROBE','device-reopen-'+Date.now(),'REOPEN',result);return result;
+ const result={syntheticScope:false,note:'Existing local sessions, no payload/coordinate output',rows};log('DETECTOR_DEVICE_PROBE','device-reopen-'+Date.now(),'REOPEN',result);return result;
+ }finally{busy=false;}
 }
+
+ return {run:runDetectorDeviceProbe,verify:verifyStoredDetectorDeviceProbes};
+}
+const runningProbes=createDetectorDeviceProbes({repository:RunRepository,journal:DetectorJournal,allowed:detectorJournalAllowed,native:detectorJournalNative,replay:replayLocalDetectorJournal,profile:RUNNING_PROFILE,clock:createDiagnosticClock('running',detectorJournalNative),hasActive:diagnosticMeasurementActive});
+export const runDetectorDeviceProbe=runningProbes.run;
+export const verifyStoredDetectorDeviceProbes=runningProbes.verify;

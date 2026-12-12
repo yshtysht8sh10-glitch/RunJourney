@@ -10,7 +10,7 @@ import { Platform } from 'react-native';
 
 import { ActiveRun, RunRecord } from '@/types/run';
 import { finishVoice } from '@/domain/finish-voice';
-import { diagnosticLog } from '@/services/diagnostic-log';
+import { diagnosticLog as appendDiagnostic } from '@/services/diagnostic-log';
 import { AdaptiveAudio } from '@/services/adaptive-audio';
 import { announcementClock, completedLapAnalysis, stateOf } from '@/utils/run-model';
 import { analyzePace, DEFAULT_LAP_MS } from '@/utils/pace-analysis';
@@ -35,6 +35,7 @@ function nativeAnnouncer() {
 }
 
 export type ActivityVoiceDependencies = {
+  diagnosticPurpose?:import('../domain/measurement-profile').MeasurementPurpose;
   distancePolicy?: import('../domain/measurement-profile').DistancePolicy;
   pacePolicy?: import('../domain/measurement-profile').PaceValidationPolicy;
   announcer?: typeof nativeAnnouncer;
@@ -50,6 +51,7 @@ export type ActivityVoiceDependencies = {
 };
 /** State and settings ports are fixed per coordinator; Native queue semantics stay unchanged. */
 export function createActivityVoice(dependencies: ActivityVoiceDependencies) {
+const diagnosticLog:typeof appendDiagnostic=dependencies.diagnosticPurpose&&dependencies.diagnosticPurpose!=='running'?(type,id,status,data)=>appendDiagnostic(type,id,status,data,dependencies.diagnosticPurpose):appendDiagnostic;
 const voiceNativePort = dependencies.announcer ?? nativeAnnouncer;
 const voiceDistancePolicy = dependencies.distancePolicy;
 const voicePacePolicy = dependencies.pacePolicy;

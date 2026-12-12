@@ -12,6 +12,8 @@ import expo.modules.kotlin.modules.ModuleDefinition
 class RunAnnouncerModule : Module() {
   private val maintenanceModuleId = java.util.UUID.randomUUID().toString()
   private val journalCaptures=DiagnosticCaptureRegistry { purpose,id -> DetectorJournalStorage.activity(purpose).stopFor(id) }
+  private val diagnosticClocks=DiagnosticCaptureRegistry { purpose,token -> FinishClockService.cancelProbe(purpose,token) }
+  private val finishPulse:()->Unit={sendEvent("finishClock",emptyMap<String,Any>())}
   private val ownershipWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
   private fun openDiagnosticJournal(purpose:String):String {
     val context=requireNotNull(appContext.reactContext)
@@ -62,6 +64,24 @@ class RunAnnouncerModule : Module() {
       ownershipWorker.execute {
         try { promise.resolve(MeasurementOwnership(requireNotNull(appContext.reactContext)).maintain(maintenanceModuleId, action, payload)) }
         catch (error: Exception) { promise.reject("ERR_MEASUREMENT_MAINTENANCE", error.message?.takeIf { it.matches(Regex("OWNERSHIP_[A-Z_]+")) } ?: "OWNERSHIP_STORAGE_FAILED", null) }
+      }
+    }
+    Function("activityDiagnosticClock") { action:String,purpose:String,value:String ->
+      val c=requireNotNull(appContext.reactContext)
+      check(c.packageName=="app.runjourney.mobile.test"&&purpose in listOf("running","cycling")){"Test only"}
+      if(action=="stop"){FinishClockService.cancelProbe(purpose,value);""}else{
+        check(action=="start")
+        checkNotNull(LegacyMeasurementControl.forPurpose<String?>(c,purpose,null){state ->
+          check(state.isNull("binding")){"MEASUREMENT_BUSY"}
+          val token=java.util.UUID.randomUUID().toString()
+          check(FinishClockService.reserveProbe(purpose,token)){"CLOCK_BUSY"}
+          try{
+            c.startForegroundService(LegacyMeasurementControl.stamp(Intent(c,FinishClockService::class.java),state)
+              .putExtra("previewMs",value.toLong().coerceIn(1,90000)).putExtra("journalProbe",true)
+              .putExtra("activityClockPurpose",purpose).putExtra("diagnosticClockToken",token))
+            check(diagnosticClocks.accept(purpose,token)){"DIAGNOSTIC_MODULE_CLOSED"};token
+          }catch(error:Exception){FinishClockService.cancelProbe(purpose,token);throw error}
+        }){"OTHER_MEASUREMENT"}
       }
     }
     Function("pacePeriodicVersion") { 1 }
@@ -180,12 +200,13 @@ class RunAnnouncerModule : Module() {
     Function("appendDiagnostic") { payload: String ->
       VoiceLogStorage.append(requireNotNull(appContext.reactContext), payload, System.currentTimeMillis())
     }
-    OnCreate { FinishClockService.pulse = { sendEvent("finishClock", emptyMap<String, Any>()) } }
+    OnCreate { FinishClockService.pulse = finishPulse }
     OnDestroy {
       MeasurementOwnership.closeModule(maintenanceModuleId)
       ownershipWorker.shutdown()
-      FinishClockService.pulse = null
+      if(FinishClockService.pulse===finishPulse)FinishClockService.pulse = null
       journalCaptures.close()
+      diagnosticClocks.close()
     }
     Function("previewFinishClock") { leaseMs: Double ->
       LegacyMeasurementControl.run(requireNotNull(appContext.reactContext), Unit) { controlState ->

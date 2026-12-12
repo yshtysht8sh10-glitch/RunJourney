@@ -8,6 +8,7 @@ type RunAnnouncer = {
   pacePeriodicVersion?(): number;
   pacePeriodicState?(runId: string, configKey: string): string;
   markerControl?(action: 'trial' | 'field' | 'protocol' | 'off' | 'testAckFailure'): boolean;
+  activityDiagnosticClock?(action:'start'|'stop',purpose:'running'|'cycling',value:string):string;
   activitySensorVersion?():number;
   activitySensorControl?(purpose:'running'|'cycling',action:string,value:string):boolean;
   activitySensorStats?(purpose:'running'|'cycling'):string;

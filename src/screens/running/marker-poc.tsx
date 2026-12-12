@@ -47,7 +47,7 @@ function EnabledMarkerPoc() {
         await new Promise(resolve => setTimeout(resolve, 50));
       }
       if (!ready) throw Error('マーカーの準備が完了しませんでした。');
-      const now = Date.now(), runId = `marker-preview-${now}`;
+      const now = Date.now(), runId = `preview-marker-${now}`;
       const message = 'これは音声案内中のマーカー試験です。ボタンを一秒間隔で十回押してください。この一分で五秒貯金が増えました。八点三キロを通過。ここまでの走行で貯金は三十六秒です。これは実際の走行記録ではありません。音声が途中で切れず、最後まで聞こえるか確認してください。音声の干渉確認を終了します。';
       await native.notifyBatch?.(JSON.stringify({ runId, state: 'RUNNING', paused: false, latestEventIndex: -1,
         notices: [{ id: `${runId}:voice`, type: 'FIVE_MINUTES', priority: 40, message, generatedAt: now, expiresAt: now + 60000,

@@ -81,6 +81,7 @@ export function createActivityAnnouncer(kind: ActivityKind, native: Announcer,
           if (!Array.isArray(rows)) throw Error('ACTIVITY_VOICE_LOG');
           return JSON.stringify(rows.filter(row => {
             const runId = row?.runId ?? row?.data?.runId;
+            if(row?.data?.activity==='cycling')return kind==='cycling';
             return typeof runId === 'string' && (kind === 'cycling'
               ? runId.startsWith('cycling:') || runId.startsWith('preview-cues-cycling-')
               : !runId.startsWith('cycling:') && !runId.startsWith('preview-cues-cycling-'));

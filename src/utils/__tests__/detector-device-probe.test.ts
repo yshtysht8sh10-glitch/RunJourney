@@ -5,10 +5,14 @@ import { DetectorJournal,DetectorJournalRecorder } from '@/services/detector-jou
 import { AppState, Platform } from 'react-native';
 let mockOffset=0;
 let mockRecords:string[]=[],mockSealed=false;let mockPulse:(()=>void)|undefined;let mockClockStarted=false;
+jest.mock('../../../modules/legacy-storage-reader',()=>({__esModule:true,default:{activityMetadata:async()=>({rows:[],exists:true})}}));
+jest.mock('expo-location',()=>({hasStartedLocationUpdatesAsync:async()=>false}));
 jest.mock('expo-application',()=>({applicationId:'app.runjourney.mobile.test'}));
 jest.mock('@/repositories/run-repository',()=>({RunRepository:{getActiveRun:jest.fn(async()=>null)}}));
 jest.mock('@/services/diagnostic-log',()=>({diagnosticLog:jest.fn()}));
 jest.mock('../../../modules/run-announcer',()=>({__esModule:true,default:{
+ measurementOwnership:async()=>JSON.stringify({version:1,generation:0,binding:null,leases:{}}),
+ activityDiagnosticClock:(action:string)=>{if(action==='start'){mockClockStarted=true;return 'probe-ticket';}return '';},
  diagnostics:()=>({running:false}),addListener:(event:string,listener:()=>void)=>{mockPulse=listener;return {remove:()=>undefined};},detectorJournalDeviceClock:()=>{mockClockStarted=true;},detectorJournalDeviceScreen:()=>false,finishClock:()=>undefined,detectorJournalOpen:async()=>{mockRecords=[];mockSealed=false;return 'synthetic-session';},
  detectorJournalOffer:(s:string)=>{mockRecords.push(s);return true;},detectorJournalStop:()=>{mockSealed=true;},
  detectorJournalList:async()=>JSON.stringify([{id:'synthetic-session',bytes:mockRecords.reduce((n,r)=>n+r.length,0),sealState:mockSealed&&JSON.parse(mockRecords.at(-1)??'{}').kind==='END'?'SEALED':'INCOMPLETE'}]),

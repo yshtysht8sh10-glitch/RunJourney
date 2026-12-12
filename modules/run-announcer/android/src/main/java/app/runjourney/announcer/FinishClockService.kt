@@ -14,7 +14,22 @@ import android.os.PowerManager
  * Does not invent fixes or write history from a second database connection.
  */
 class FinishClockService : Service() {
-  companion object { var pulse: (() -> Unit)? = null }
+  companion object {
+    var pulse: (() -> Unit)? = null
+    private val probeLock=Any()
+    private var reservedProbe:Pair<String,String>?=null
+    private var controller:FinishClockService?=null
+    fun reserveProbe(purpose:String,token:String):Boolean=synchronized(probeLock){if(reservedProbe!=null||controller!=null)false else{reservedProbe=purpose to token;true}}
+    fun cancelProbe(purpose:String,token:String){
+      val current=synchronized(probeLock){if(reservedProbe==(purpose to token))reservedProbe=null;controller}
+      current?.handler?.post { if(current.diagnosticProbePurpose==purpose&&current.diagnosticProbeToken==token&&current.previewUntil>0)current.stopSelf(current.latestStartId) }
+    }
+    private fun validProbe(purpose:String,token:String)=synchronized(probeLock){reservedProbe==(purpose to token)}
+  }
+  @Volatile private var diagnosticProbeToken=""
+  @Volatile private var diagnosticProbePurpose="running"
+  private var latestStartId=0
+  override fun onCreate(){super.onCreate();synchronized(probeLock){controller=this}}
   private var previewUntil = 0L
   private val handler = Handler(Looper.getMainLooper())
   private var lock: PowerManager.WakeLock? = null
@@ -27,18 +42,24 @@ class FinishClockService : Service() {
   }
   private var acceptedControlStart = false
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    val probe=intent?.getStringExtra("diagnosticClockToken")?:""
+    if(probe.isNotBlank()&&!validProbe(intent?.getStringExtra("activityClockPurpose")?:"running",probe)){if(!acceptedControlStart)stopSelf(startId);return START_NOT_STICKY}
     var admitted = false
     val result = LegacyMeasurementControl.forPurpose(this, intent?.getStringExtra("activityClockPurpose") ?: "running", START_NOT_STICKY, LegacyMeasurementControl.expected(intent)) {
       admitted = true; onAcceptedStartCommand(intent, flags, startId)
     }
     // A newly-created, rejected foreground service must not hit Android's
     // foreground deadline. Never stop an existing other-purpose service.
-    if (!admitted && !acceptedControlStart) stopSelf()
+    if(!admitted){if(probe.isNotBlank())cancelProbe(intent?.getStringExtra("activityClockPurpose")?:"running",probe);if(!acceptedControlStart)stopSelf(startId)}
     return result
   }
   private fun onAcceptedStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     acceptedControlStart = true
+    latestStartId=startId
     val lease=intent?.getLongExtra("previewMs",0)?:0
+    diagnosticProbePurpose=intent?.getStringExtra("activityClockPurpose")?:"running"
+    diagnosticProbeToken=if(lease>0)intent?.getStringExtra("diagnosticClockToken")?:"" else ""
+    if(lease<=0)synchronized(probeLock){reservedProbe=null}
     val upgradingPreview=previewUntil>0 && lease<=0
     previewUntil=if(lease>0)android.os.SystemClock.elapsedRealtime()+lease.coerceIn(1,if(intent?.getBooleanExtra("journalProbe",false)==true)90000 else 30000) else 0
     val channel = "runjourney-finish-clock"
@@ -53,6 +74,6 @@ class FinishClockService : Service() {
     handler.removeCallbacks(tick); handler.post(tick)
     return START_NOT_STICKY
   }
-  override fun onDestroy() { handler.removeCallbacks(tick); lock?.let { if (it.isHeld) it.release() }; super.onDestroy() }
+  override fun onDestroy() { synchronized(probeLock){if(controller===this)controller=null;if(reservedProbe==(diagnosticProbePurpose to diagnosticProbeToken))reservedProbe=null}; handler.removeCallbacks(tick); lock?.let { if (it.isHeld) it.release() }; super.onDestroy() }
   override fun onBind(intent: Intent?): IBinder? = null
 }

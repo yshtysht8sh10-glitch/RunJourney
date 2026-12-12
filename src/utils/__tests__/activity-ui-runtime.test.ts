@@ -122,9 +122,15 @@ test('Cycling map preference read failure is not reported as OFF',async()=>{
  await mount(Detail);const text=JSON.stringify(tree!.toJSON());expect(text).toContain('地図設定を確認できません');expect(text).not.toContain('設定でOFF');
 });
 
-test.each([CloudSync,Diagnostics,SensorScreen,MarkerScreen])('unpublished Cycling auxiliary screen refuses access before using Running ports',async screen=>{
+test.each([CloudSync])('unpublished Cycling auxiliary screen refuses access before using Running ports',async screen=>{
  const read=jest.spyOn(RunService,'getActiveRun');const original=JSON.stringify(await mockStore.snapshot());
  await mount(screen);expect(JSON.stringify(tree!.toJSON())).toContain('未接続');expect(read).not.toHaveBeenCalled();expect(JSON.stringify(await mockStore.snapshot())).toBe(original);
+});
+
+test.each([Diagnostics,SensorScreen,MarkerScreen])('Cycling diagnostic screens use scoped ports without touching Running or either database',async screen=>{
+ const read=jest.spyOn(RunService,'getActiveRun');const original=JSON.stringify(await mockStore.snapshot());
+ await mount(screen);expect(JSON.stringify(tree!.toJSON())).not.toContain('未接続');expect(read).not.toHaveBeenCalled();expect(JSON.stringify(await mockStore.snapshot())).toBe(original);
+ expect(CYCLING_UI_RUNTIME.diagnostics).not.toBe(RUNNING_UI_RUNTIME.diagnostics);
 });
 
 test('route mapping preserves legacy Running relative links and never crosses into Running from Cycling',()=>{
