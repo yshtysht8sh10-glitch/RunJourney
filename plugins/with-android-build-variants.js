@@ -49,7 +49,7 @@ module.exports = function withAndroidBuildVariants(config) {
         }$1$2`);
     }
 
-    const testVersion = 39;
+    const testVersion = 40;
     source = source.replace(/output.versionCodeOverride = \d+/g, 'output.versionCodeOverride = ' + testVersion);
     if (!source.includes('output.versionCodeOverride = ' + testVersion)) {
       source += `

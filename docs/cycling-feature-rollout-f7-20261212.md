@@ -1,6 +1,6 @@
 # F7 current feature rollout check — 2026-12-12
 
-Checked code: main bff8ddc (F4 merged), with F6 local preparation 802d5bf under independent review. This is a current-state supplement; historical audit/plan entries are retained. No new structural refactoring is proposed.
+Checked code: main bff8ddc (F4 merged), with F6 local preparation 802d5bf independently approved and merged in main 040d93c. This is a current-state supplement; historical audit/plan entries are retained. No new structural refactoring is proposed.
 
 | Existing Running feature | Shared implementation / fixed Cycling connection | Technical status / evidence |
 |---|---|---|
@@ -24,7 +24,7 @@ Checked code: main bff8ddc (F4 merged), with F6 local preparation 802d5bf under 
 | Accel/gyro, protocol labels, MediaSession/OpenComm2 ACK feedback | same SensorDiagnosticEngine/MarkerService with purpose/session | Connected; stale ACK rejected; physical keys, BT and samples pending |
 | Diagnostic/voice export | shared diagnostic screen, fixed voice IDs/ports and createRunExport | Connected; synthetic logs only, no raw data published |
 | Backup/import/export/share | common codec/storage/transfer; Cycling envelope | Connected; PR149 review, both-purpose maintenance gate; physical share/kill pending |
-| Cloud Auth/manual queue/paged upload/read | same transport/queue; local-only Cycling source/key/root (PR151) | LOCAL PREPARATION ONLY. Actual Cycling cloud/UI remains disabled pending separate approval; full #119 cloud parity not claimed |
+| Cloud Auth/manual queue/paged upload/read | same transport/queue; local-only Cycling source/key/root (PR151, independent approval) | LOCAL PREPARATION ONLY. Actual Cycling cloud/UI remains disabled pending separate approval; full #119 cloud parity not claimed |
 | TOP entry, integrated history/summary, generic non-save | existing activity environment/profile/session/read-only aggregation | Already connected; navigation/aggregate/isolation tests reused; not reimplemented |
 
 ## Outcome and remaining gate

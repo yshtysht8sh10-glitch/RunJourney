@@ -24,3 +24,13 @@ Final source SHA, APK and build method are not yet selected/approved. No instruc
 ## Result template
 
 For every case record sourceSHA/APKhash/device/build/profile, input type (synthetic vs physical), expected/actual result, evidence path, data-diff outcome, unresolved risk. Never include coordinates, route, private backup or key in public reports. Physical tests unavailable or skipped remain unaccepted.
+
+## Read-only release-coordinator check
+
+Frozen v38/v39 APKs exist and match expected SHA256 (release coordinator verification):
+- v38: `91d21a12ed9c8a6c711f648dd6cc5723dabd2da48e3de24b10f7f70b2a5b7d34`
+- v39: `af3a98e14c3497ea0162d9041656716b7b6787b66ca1d79dae5de84a79ccb54d`
+
+Test-only generated versionCode is prepared as40 in the existing config plugin. Production/Pace version behavior is unchanged. `sensorTest` is the existing arm64 StandaloneTest profile, enables sensor diagnostics and inherits marker enablement from `sqliteTest`; no new real-cloud flag is enabled. This source preparation is not an APK build.
+
+EAS account read-only check reported Android0/15 used,15 available. Current `withoutCredentials:true` plus debug signing does not guarantee the existing Test certificate on an EAS builder. Existing key upload is unapproved. PM has been asked about a v40-only local Gradle exception; previous v39 exception is not reused. No build may start before this boundary is resolved. No certificate/key material was exported.
