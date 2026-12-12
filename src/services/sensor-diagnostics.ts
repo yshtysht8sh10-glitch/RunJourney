@@ -9,7 +9,8 @@ function native() {
   return require('../../modules/run-announcer').default as typeof import('../../modules/run-announcer').default;
 }
 /** Optional diagnostic observer. Never returns data to the RUN model or speech. */
-export function createSensorDiagnostics(dependencies:{native:typeof native;journal:typeof DetectorJournal;available:()=>boolean}={
+type SensorNative=Pick<NonNullable<ReturnType<typeof native>>,'sensorControl'|'sensorStats'|'markerStats'|'sensorNotificationsAllowed'|'sensorGps'>;
+export function createSensorDiagnostics(dependencies:{native:()=>SensorNative|null;journal:typeof DetectorJournal;available:()=>boolean}={
  native,journal:DetectorJournal,available:()=>Platform.OS==='android'&&Application.applicationId==='app.runjourney.mobile.test',
 }){
 const {native:readNative,journal,available}=dependencies;

@@ -8,6 +8,17 @@ type RunAnnouncer = {
   pacePeriodicVersion?(): number;
   pacePeriodicState?(runId: string, configKey: string): string;
   markerControl?(action: 'trial' | 'field' | 'protocol' | 'off' | 'testAckFailure'): boolean;
+  activitySensorVersion?():number;
+  activitySensorControl?(purpose:'running'|'cycling',action:string,value:string):boolean;
+  activitySensorStats?(purpose:'running'|'cycling'):string;
+  activitySensorGps?(purpose:'running'|'cycling',payload:string):void;
+  activitySensorRead?(purpose:'running'|'cycling'):Promise<string>;
+  activityDiagnosticAuditRead?(purpose:'running'|'cycling'):Promise<string>;
+  activitySensorNotificationsAllowed?(purpose:'running'|'cycling'):boolean;
+  activityMarkerVersion?():number;
+  activityMarkerControl?(purpose:'running'|'cycling',action:'trial'|'field'|'protocol'|'off'|'testAckFailure'):boolean;
+  activityMarkerRead?(purpose:'running'|'cycling'):Promise<string>;
+  activityMarkerStats?(purpose:'running'|'cycling'):string;
   sensorControl?(action: string, value: string): boolean;
   sensorStats?(): string;
   sensorNotificationsAllowed?(): boolean;

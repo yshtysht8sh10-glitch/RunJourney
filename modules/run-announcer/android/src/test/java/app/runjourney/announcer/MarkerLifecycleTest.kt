@@ -10,18 +10,21 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class MarkerLifecycleTest {
-  private fun exercise(replaced: Boolean) {
-    val service = Robolectric.buildService(RunMarkerService::class.java).create().get()
-    fun set(name: String, value: Any) { RunMarkerService::class.java.getDeclaredField(name).apply { isAccessible = true }.set(service, value) }
-    fun get(name: String): Any? = RunMarkerService::class.java.getDeclaredField(name).apply { isAccessible = true }.get(service)
-    try {
-      set("recording", "old"); set("activeToken", if (replaced) "new" else "old")
-      set("state", "RECORDING"); set("ready", true); set("count", 7)
+  private fun exercise(replaced:Boolean){
+    val service=Robolectric.buildService(RunMarkerService::class.java).create().get()
+    val old=MarkerSessionState("running","old").apply{state="RECORDING";ready=true;alive=true;count=7}
+    val next=if(replaced)MarkerSessionState("running","new").apply{state="RECORDING";ready=true;alive=true;count=7}else old
+    val reserved=RunMarkerService::class.java.getDeclaredField("reserved").apply{isAccessible=true}
+    @Suppress("UNCHECKED_CAST") val states=RunMarkerService::class.java.getDeclaredField("states").apply{isAccessible=true}.get(null) as MutableMap<String,MarkerSessionState>
+    RunMarkerService::class.java.getDeclaredField("ownStatus").apply{isAccessible=true}.set(service,old)
+    RunMarkerService::class.java.getDeclaredField("recording").apply{isAccessible=true}.set(service,"old")
+    reserved.set(null,next);states["running"]=next
+    try{
       service.onDestroy()
-      assertEquals(7, get("count"))
-      assertEquals(if (replaced) "RECORDING" else "INTERRUPTED", get("state"))
-      assertEquals(replaced, get("ready")); assertEquals(replaced, get("alive"))
-    } finally { set("activeToken", ""); set("state", "OFF"); set("ready", false); set("alive", false); set("count", 0) }
+      assertEquals(7,next.count);assertEquals(if(replaced)"RECORDING" else "INTERRUPTED",next.state)
+      assertEquals(replaced,next.ready);assertEquals(replaced,next.alive)
+      assertEquals("INTERRUPTED",old.state) // never pretend the destroyed capture sealed
+    }finally{reserved.set(null,null);states["running"]=MarkerSessionState("running")}
   }
   @Test fun lateOldServiceDestructionCannotCancelNewSession() = exercise(true)
   @Test fun currentServiceLossIsInterruptedAndDoesNotPretendToSeal() = exercise(false)

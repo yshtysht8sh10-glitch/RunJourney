@@ -30,6 +30,13 @@ class RunAnnouncerModule : Module() {
       DetectorJournalStorage.activity(purpose).offerFor(captureId,payload,owner?.getString("sessionId"),owner?.getLong("generation"))
     }
   }
+  private fun sensorNotificationsAllowed(purpose:String):Boolean {
+    check(purpose in listOf("running","cycling"))
+    val c=requireNotNull(appContext.reactContext)
+    val channel=if(purpose=="running") "sensor-diagnostic-alerts-v36" else "sensor-diagnostic-cycling-alerts-v40"
+    return SensorDiagnostics.allowed(c) && (Build.VERSION.SDK_INT < 33 || c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&
+      c.getSystemService(android.app.NotificationManager::class.java).let { it.areNotificationsEnabled() && it.getNotificationChannel(channel)?.importance != android.app.NotificationManager.IMPORTANCE_NONE }
+  }
   private fun setFinishClock(enabled: Boolean, purpose: String) {
     val context = requireNotNull(appContext.reactContext)
     LegacyMeasurementControl.forPurpose(context, purpose, Unit) { state ->
@@ -61,15 +68,23 @@ class RunAnnouncerModule : Module() {
     Function("pacePeriodicState") { runId: String, configKey: String ->
       PacePeriodicLedger(requireNotNull(appContext.reactContext)).state(runId, configKey)
     }
+    Function("activitySensorVersion") { 1 }
+    Function("activitySensorControl") { purpose:String,action:String,value:String ->
+      SensorDiagnostics.forPurpose(purpose).control(requireNotNull(appContext.reactContext),action,value)
+    }
+    Function("activitySensorStats") { purpose:String -> SensorDiagnostics.forPurpose(purpose).stats(requireNotNull(appContext.reactContext)) }
+    Function("activitySensorGps") { purpose:String,payload:String ->
+      val c=requireNotNull(appContext.reactContext)
+      LegacyMeasurementControl.forPurpose(c,purpose,Unit){SensorDiagnostics.forPurpose(purpose).gps(c,payload)}
+    }
+    AsyncFunction("activitySensorRead") { purpose:String -> SensorDiagnostics.forPurpose(purpose).read(requireNotNull(appContext.reactContext)) }
+    AsyncFunction("activityDiagnosticAuditRead") { purpose:String,promise:Promise -> DiagnosticAudit.forPurpose(purpose).read(requireNotNull(appContext.reactContext),promise) }
+    Function("activitySensorNotificationsAllowed") { purpose:String -> sensorNotificationsAllowed(purpose) }
     Function("sensorControl") { action: String, value: String ->
       LegacyMeasurementControl.run(requireNotNull(appContext.reactContext), false) { _ -> SensorDiagnostics.control(requireNotNull(appContext.reactContext), action, value)
       }
     }
-    Function("sensorNotificationsAllowed") {
-      val c = requireNotNull(appContext.reactContext)
-      SensorDiagnostics.allowed(c) && (Build.VERSION.SDK_INT < 33 || c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&
-        c.getSystemService(android.app.NotificationManager::class.java).let { it.areNotificationsEnabled() && it.getNotificationChannel("sensor-diagnostic-alerts-v36")?.importance != android.app.NotificationManager.IMPORTANCE_NONE }
-    }
+    Function("sensorNotificationsAllowed") { sensorNotificationsAllowed("running") }
     Function("sensorStats") { SensorDiagnostics.stats(requireNotNull(appContext.reactContext)) }
     AsyncFunction("diagnosticAuditRead") { promise: Promise -> DiagnosticAudit.read(requireNotNull(appContext.reactContext), promise) }
     Function("sensorGps") { payload: String ->
@@ -195,9 +210,12 @@ class RunAnnouncerModule : Module() {
     }
     // Dispatch the tiny service intent directly; do not wait on the shared
     // async-module executor behind database/file work. Playback stays async.
+    Function("activityMarkerVersion") { 1 }
+    Function("activityMarkerControl") { purpose:String,action:String -> RunMarkerService.control(requireNotNull(appContext.reactContext),action,purpose) }
+    Function("activityMarkerStats") { purpose:String -> RunMarkerService.stats(requireNotNull(appContext.reactContext),purpose) }
+    AsyncFunction("activityMarkerRead") { purpose:String,promise:Promise -> RunMarkerService.read(requireNotNull(appContext.reactContext),promise,purpose) }
     Function("markerControl") { action: String ->
-      LegacyMeasurementControl.run(requireNotNull(appContext.reactContext), false) { _ -> RunMarkerService.control(requireNotNull(appContext.reactContext), action)
-      }
+      RunMarkerService.control(requireNotNull(appContext.reactContext),action)
     }
     Function("markerStats") { RunMarkerService.stats(requireNotNull(appContext.reactContext)) }
     AsyncFunction("markerRead") { promise: Promise -> RunMarkerService.read(requireNotNull(appContext.reactContext), promise) }

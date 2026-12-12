@@ -74,7 +74,7 @@ internal open class DiagnosticAuditStore(private val purpose:String) {
     if (c.packageName != "app.runjourney.mobile.test") { promise.reject("TEST_ONLY", "Test only", null); return }
     try { writer.execute {
       try {
-        check(!SensorDiagnostics.forPurpose(purpose).busy() && !RunMarkerService.active()) { "BUSY" }
+        check(!SensorDiagnostics.forPurpose(purpose).busy() && !RunMarkerService.active(purpose)) { "BUSY" }
         if (log != null) { log!!.append("END", JSONObject().put("complete", true).put("eventCount", events)); log = null }
         val files = File(c.noBackupFilesDir, preferencesName).listFiles()?.filter { it.extension == "jsonl" } ?: emptyList()
         val result = org.json.JSONArray()
