@@ -34,3 +34,11 @@ Frozen v38/v39 APKs exist and match expected SHA256 (release coordinator verific
 Test-only generated versionCode is prepared as40 in the existing config plugin. Production/Pace version behavior is unchanged. `sensorTest` is the existing arm64 StandaloneTest profile, enables sensor diagnostics and inherits marker enablement from `sqliteTest`; no new real-cloud flag is enabled. This source preparation is not an APK build.
 
 EAS account read-only check reported Android0/15 used,15 available. Current `withoutCredentials:true` plus debug signing does not guarantee the existing Test certificate on an EAS builder. Existing key upload is unapproved. PM has been asked about a v40-only local Gradle exception; previous v39 exception is not reused. No build may start before this boundary is resolved. No certificate/key material was exported.
+
+## F5 process-death acceptance: separate mandatory case
+
+This case is distinct from ordinary measurement recovery and is still unaccepted. Use only a disposable synthetic fixture with isolated database files and diagnostic directories; never restore into, clear or replace existing Running/Cycling stores. If that isolated fixture is unavailable on the Test device, defer this case explicitly instead of using live data.
+
+Test both purposes, independently, at these checkpoints: (a) before SQLite restore/import commit, (b) immediately after commit but before the fresh draft read / Native ownership binding ACK, and (c) immediately after the binding ACK before the maintenance lock release. Force process termination in the isolated fixture, then relaunch the same fixture.
+
+Expected: SQLite is atomic (old or fully committed state, no partial restore); committed synthetic draft purpose/DB/id/start is reconciled before any competing START; no stale lock or late ACK routes data to the other sport; RUN/GPS source is not silently deleted/restored; authenticated diagnostic files are preserved. Record which checkpoint was actually reached, owner/draft identities and post-restart synthetic DB hashes. Check both sports' immutable pre/post canaries. Never treat a generic restart or a PC simulation as evidence for these physical timing windows. Any unavailable timing hook/checkpoint remains untested and the related acceptance condition stays open.
