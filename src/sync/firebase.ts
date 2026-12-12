@@ -14,6 +14,8 @@ import type { PagedRemote, PublishedRun } from "./paged-protocol";
 import { hashText } from "../domain/pages";
 import { configuredFirebase, CloudMode } from './firebase-config';
 
+// Only clients created through the loopback-only emulator factory may use Cycling.
+const localDatabases = new WeakSet<object>();
 export function productionClient() {
   const config = configuredFirebase(), name = `runjourney-production-${config.projectId}`;
   const existing = getApps().find(app => app.name === name);
@@ -46,6 +48,7 @@ export function emulatorClient(host = "127.0.0.1") {
   if (!existing) {
     connectAuthEmulator(auth, `http://${host}:9099`, { disableWarnings: true });
     connectFirestoreEmulator(db, host, 8080);
+    localDatabases.add(db);
   }
   return { auth, db };
 }
@@ -53,16 +56,24 @@ export function firebasePagedTransport(
   client: ReturnType<typeof emulatorClient>,
   uid: string,
 ): PagedRemote {
+  return pagedTransport(client, uid, "runjourney");
+}
+/** Emulator-only Cycling preparation. No Production namespace or deployment is enabled. */
+export function firebaseCyclingLocalTransport(client:ReturnType<typeof emulatorClient>,uid:string):PagedRemote {
+  if(!localDatabases.has(client.db))throw Error("Cycling同期はローカルEmulator専用です");
+  return pagedTransport(client,uid,"runjourney-cycling");
+}
+function pagedTransport(client:ReturnType<typeof emulatorClient>,uid:string,root:"runjourney"|"runjourney-cycling"):PagedRemote {
   const { db, auth } = client;
   const check = () => {
     if (!uid || auth.currentUser?.uid !== uid)
       throw new Error("認証ユーザーが変更されました");
   };
   const runDoc = (id: string) =>
-    doc(db, "runjourney", uid, "pagedRuns", encodeURIComponent(id));
+    doc(db, root, uid, "pagedRuns", encodeURIComponent(id));
   const blobDoc = (hash: string) => {
     if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error("不正なページhash");
-    return doc(db, "runjourney", uid, "pageBlobs", hash);
+    return doc(db, root, uid, "pageBlobs", hash);
   };
   return {
     async get(id) {
@@ -73,7 +84,7 @@ export function firebasePagedTransport(
     async list() {
       check();
       return (
-        await getDocsFromServer(collection(db, "runjourney", uid, "pagedRuns"))
+        await getDocsFromServer(collection(db, root, uid, "pagedRuns"))
       ).docs.map((d) => d.data() as PublishedRun);
     },
     async getBlob(hash) {
