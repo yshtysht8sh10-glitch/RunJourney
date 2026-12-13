@@ -32,7 +32,7 @@ let mockStore:SqliteStore;
 jest.mock('@/repositories/cycling-database',()=>({cyclingDatabase:async()=>mockStore}));
 jest.mock('expo-router',()=>({router:{push:jest.fn(),replace:jest.fn()},useLocalSearchParams:()=>({id:'same-id'}),useNavigation:()=>mockNavigation,
  useFocusEffect:(fn:()=>void)=>jest.requireActual('react').useEffect(fn,[fn])}));
-jest.mock('@/components/build-info',()=>({BuildInfo:()=>null}));
+jest.mock('expo-application',()=>({applicationId:'app.runjourney.mobile.test',nativeApplicationVersion:'0.1.0',nativeBuildVersion:'41'}));
 jest.mock('react-native-webview',()=>({WebView:'WebView'}));
 jest.mock('expo-clipboard',()=>({setStringAsync:jest.fn()}));
 jest.mock('firebase/auth',()=>({createUserWithEmailAndPassword:jest.fn(),signInWithEmailAndPassword:jest.fn(),signOut:jest.fn()}));
@@ -203,4 +203,12 @@ test('Cycling backup screen is enabled with its own codec and makes the sport bo
  expect(JSON.stringify(tree!.toJSON())).toContain('サイクリング専用');expect(wrong).not.toHaveBeenCalled();
  expect(tree!.root.findByProps({testID:'backup-select'})).toBeDefined();
  expect(JSON.stringify(await running.snapshot())).toBe(before);
+});
+
+
+test.each([CYCLING_UI_RUNTIME,RUNNING_UI_RUNTIME])('shared actual measurement screen shows installed identity independently of activity',async runtime=>{
+ const service={...runtime.service,restoreActiveRun:async()=>null,getActiveRun:async()=>null,subscribeFinish:()=>()=>{}};
+ await mount(Measure,{...runtime,service});
+ expect(tree!.root.findByProps({testID:'build-identity'}).props.children.flat().join('')).toBe('RunJourney Test v41');
+ expect(JSON.stringify(tree!.toJSON())).not.toContain('sensors-v37');
 });
