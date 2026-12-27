@@ -40,7 +40,7 @@ afterEach(() => jest.restoreAllMocks());
 
 test('receive-order replay enters the real adapter/SQL and current fixed-period PACE contract', async () => {
   const minutes = Number(process.env.RUNJOURNEY_SIM_MINUTES ?? 6);
-  expect(Number.isInteger(minutes) && minutes >= 6 && minutes <= 360).toBe(true);
+  expect(Number.isInteger(minutes) && minutes >= 6 && minutes <= 180).toBe(true);
   const cpuStart = performance.now();
   const sim = new GpsSimulator(Number(process.env.RUNJOURNEY_SIM_SEED ?? 49), start), batches: ReplayBatch[] = [];
   for (let sec = 0; sec <= minutes * 60; sec++) {
