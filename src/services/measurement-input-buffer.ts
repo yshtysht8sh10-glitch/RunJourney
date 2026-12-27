@@ -9,7 +9,7 @@ type Port = {
 };
 type Entry = { purpose: MeasurementPurpose; receivedAt: number; bytes: number; submitted: number;
   owner: MeasurementBinding | null; token?: string; acquired: boolean; written: boolean;
-  commit?: () => Promise<void>; commitSettled: boolean;
+  commit?: () => Promise<void>; commitSettled: boolean; applied: boolean;
   reported?: string;
   write(owner: MeasurementBinding): Promise<unknown>; value?: unknown; error?: unknown;
   resolve(value: unknown): void; reject(error: unknown): void };
@@ -46,6 +46,7 @@ export function createMeasurementInputBuffer(port: Port, options: {
       e.written = true;
       try { e.value = await e.write(e.owner!); }
       catch (error) { e.error = error; report('WRITE_FAILED', 1); }
+      finally { e.applied = true; }
     }
     return true;
   }
@@ -123,7 +124,7 @@ export function createMeasurementInputBuffer(port: Port, options: {
         report('CAPACITY_REJECTED', 1); return Promise.reject(Error('GPS保留容量を超えました。診断ログを確認してください'));
       }
       return new Promise<T | null>((resolve, reject) => {
-        pending.push({ purpose, owner, receivedAt, bytes: size, submitted: now(), acquired: false, written: false, commit, commitSettled: false,
+        pending.push({ purpose, owner, receivedAt, bytes: size, submitted: now(), acquired: false, written: false, commit, commitSettled: false, applied: false,
           write, resolve: value => resolve(value as T | null), reject }); bytes += size;
         if (!timer) void pump();
       });
@@ -141,5 +142,9 @@ export function createMeasurementInputBuffer(port: Port, options: {
     requestStop(purpose: MeasurementPurpose) { stopping.add(purpose); },
     reopen(owner: MeasurementBinding) { closed.delete(key(owner)); stopping.delete(owner.purpose); },
     get pendingCount() { return pending.length; },
+    hasUnappliedInput(purpose: MeasurementPurpose, sessionId: string, startedAt: number) {
+      return pending.some(e => !e.applied && e.purpose === purpose
+        && (!e.owner || e.owner.sessionId === sessionId && e.owner.startedAt === startedAt));
+    },
   };
 }

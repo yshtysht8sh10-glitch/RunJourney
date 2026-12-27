@@ -96,6 +96,7 @@ export function createMeasurementSessions(client: Client, inspect: () => Promise
     withBufferedInput: <T>(purpose: MeasurementPurpose, receivedAt: number, bytes: number, write: (owner: MeasurementBinding) => Promise<T>, commit?: () => Promise<void>) =>
       inputs.submit(purpose, knownOwner, receivedAt, bytes, write, commit),
     closeInputs: (owner: MeasurementBinding) => inputs.close(owner),
+    hasUnappliedInput: (purpose: MeasurementPurpose, sessionId: string, startedAt: number) => inputs.hasUnappliedInput(purpose, sessionId, startedAt),
     requestInputStop: (purpose: MeasurementPurpose) => inputs.requestStop(purpose),
     reopenInputs: (owner: MeasurementBinding) => inputs.reopen(owner),
     async finish(owner: MeasurementBinding) { const result = await client.finish(owner); knownOwner = result.binding; return result; },

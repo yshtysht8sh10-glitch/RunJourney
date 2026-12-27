@@ -6,6 +6,7 @@ import { cyclingDatabase } from '@/repositories/cycling-database';
 import { CYCLING_PROFILE } from '@/domain/measurement-profile';
 import { DEFAULT_VOICE_ITEMS } from '@/utils/voice-format';
 import { MeasurementOwnership } from './measurement-ownership';
+import { MeasurementSessions } from './measurement-sessions';
 import { createActivityAnnouncer, activityVoiceId } from './activity-announcer';
 import { createActivityVoice } from './activity-voice';
 import { createGoalCues } from './goal-cues';
@@ -27,6 +28,7 @@ function createContext(runId:string,generation:number):Context {
  const announcer=()=>scope.forRun(runId,generation),settings=CyclingActivitySettings;
  const cues=createGoalCues({repository:CyclingRepository.repository,settings:settings.cues,open:cyclingDatabase,policy:CYCLING_PROFILE.distance,diagnosticPurpose:'cycling',announcer});
  const voice=createActivityVoice({repository:CyclingRepository.repository,storage:settings.storage,clockSettings:settings.clock,
+  inputPending:run=>MeasurementSessions.hasUnappliedInput?.('cycling',run.id,Date.parse(run.startedAt))??false,
   warningSettings:settings.warning,cueSettings:settings.cues,cues,audio:CyclingAdaptiveAudio,announcer,
   diagnosticPurpose:'cycling',distancePolicy:CYCLING_PROFILE.distance,pacePolicy:CYCLING_PROFILE.pace,defaultItems:{...DEFAULT_VOICE_ITEMS,speed:CYCLING_PROFILE.voice.defaultSpeed},speedBasis:CYCLING_PROFILE.voice.speedBasis});
  context={runId,generation,voice,cues,scope};return context;

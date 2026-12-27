@@ -38,7 +38,7 @@ export function paceSchedule(run: ActiveRun,pacePolicy?: PaceValidationPolicy): 
 /** Produces deterministic, immutable interval values. Native must persist each
  * accepted snapshot before advancing acceptedThrough. No playback baseline is
  * used, so delayed/failed speech cannot move the next interval boundary. */
-export function pacePeriodicSnapshots(run: ActiveRun, now: number, cursor: PacePeriodicCursor, policy?: DistancePolicy,pacePolicy?: PaceValidationPolicy): PacePeriodicSnapshot[] {
+export function pacePeriodicSnapshots(run: ActiveRun, now: number, cursor: PacePeriodicCursor, policy?: DistancePolicy,pacePolicy?: PaceValidationPolicy, inputPending = false): PacePeriodicSnapshot[] {
   const schedule = paceSchedule(run,pacePolicy);
   if (!schedule?.enabled || !Number.isFinite(now) || !Number.isSafeInteger(cursor.acceptedThrough) || cursor.acceptedThrough < 0
     || !Number.isFinite(cursor.activeFromMs) || cursor.activeFromMs < schedule.startedAt) return [];
@@ -50,7 +50,7 @@ export function pacePeriodicSnapshots(run: ActiveRun, now: number, cursor: PaceP
     run.points.reduce((last, p) => Number.isFinite(p.timestamp) && p.timestamp <= now ? Math.max(last, p.timestamp) : last, -Infinity)]
     .filter((at): at is number => at !== undefined && Number.isFinite(at) && at <= now)
     .reduce((last, at) => Math.max(last, at), -Infinity);
-  const evidenceAt = now - processedAt >= PACE_STALE_GPS_MS ? now : processedAt;
+  const evidenceAt = now - processedAt >= PACE_STALE_GPS_MS && !inputPending ? now : processedAt;
   const settledAt = evidenceAt - (run.features?.autoStop ? PACE_BOUNDARY_SETTLE_MS : 0);
   const candidateAt = run.features?.autoStop ? run.detector?.stillSince : undefined;
   // The GPS path calls this frequently. Build cumulative evidence only when a

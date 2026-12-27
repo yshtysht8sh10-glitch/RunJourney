@@ -5,6 +5,7 @@ import { createPaceWorkout, DEFAULT_PACE_SETTINGS } from '@/domain/pace-workout'
 import { ActiveRun } from '@/types/run';
 import { Platform } from 'react-native';
 import { resetNative } from '@/test/native-driver';
+import { MeasurementSessions } from '@/services/measurement-sessions';
 
 jest.mock('../../../modules/run-announcer', () => ({ __esModule: true, default: {
   pacePeriodicVersion: jest.fn(() => 1), pacePeriodicState: jest.fn(),
@@ -40,6 +41,28 @@ test('late processed state keeps its source time but receives a fresh delivery d
   const notice = batches().flatMap(b => b.notices).find(n => n.type === 'AUTO_STOP_CONFIRMED');
   expect(notice).toMatchObject({ generatedAt: start + 120000, scheduledAt: start + 35000,
     expiresAt: start + 135000, data: { eventIndex: 0, sourceAt: start + 35000 } });
+});
+
+test('cold evaluation never renews a historical kilometer lap deadline', async () => {
+  const r = run(); jest.mocked(Date.now).mockReturnValue(start + 600000);
+  r.points = Array.from({ length: 121 }, (_, i) => ({ timestamp: start + i * 5000,
+    latitude: 35 + i * 15 / 111195, longitude: 139, accuracy: 5 }));
+  r.distanceMeters = 1800;
+  await VoiceAnnouncement.updateRun(r);
+  const notice = batches().flatMap(b => b.notices).find(n => n.type === 'KILOMETER_LAP');
+  expect(notice).toBeDefined(); expect(notice.expiresAt).toBeLessThanOrEqual(notice.scheduledAt + 30000);
+  expect(notice.expiresAt).toBeLessThan(Date.now());
+});
+
+test('live coordinator forwards pending input so control backlog is not sealed as GPS absence', async () => {
+  const r = run(); const all = r.points; r.features!.autoStop = true;
+  r.points = all.filter(p => p.timestamp <= start + 50000);
+  const pending = jest.spyOn(MeasurementSessions, 'hasUnappliedInput').mockReturnValue(true);
+  await VoiceAnnouncement.updateRun(r);
+  expect(pending).toHaveBeenCalledWith('running', r.id, start); expect(paceNotices()).toHaveLength(0);
+  pending.mockReturnValue(false); r.points = all.filter(p => p.timestamp <= start + 80000);
+  await VoiceAnnouncement.updateRun(r);
+  expect(paceNotices()[0].data.pacePeriodicSnapshot.intervalNumeric).toBe(true);
 });
 
 test('capable Native receives fixed snapshots, schedule and no legacy duplicate/TTL', async () => {

@@ -34,6 +34,16 @@ test('a prolonged outage labels a partially observed boundary with its actual la
   expect(snapshot.message).toContain('最終の有効GPS');
 });
 
+test('received but unapplied GPS is not a true outage and cannot irreversibly seal a slot', () => {
+  const r = run(); const all = r.points; r.features!.autoStop = true;
+  r.points = all.filter(p => p.timestamp <= start + 50000);
+  expect(pacePeriodicSnapshots(r, start + 120000, cursor, undefined, undefined, true)).toEqual([]);
+  r.points = all.filter(p => p.timestamp <= start + 80000);
+  const snapshot = pacePeriodicSnapshots(r, start + 120000, cursor, undefined, undefined, false)[0];
+  expect(snapshot.cumulativeQuality).not.toBe('STALE'); expect(snapshot.intervalNumeric).toBe(true);
+  expect(snapshot.distanceMeters).toBeCloseTo(180, 1);
+});
+
 test.each<PaceStatus>(['FAST', 'SLOW', 'ON_TARGET', 'UNKNOWN'])('every fixed interval exists for classification %s', status => {
   const r = run(); r.paceWorkout!.status = status;
   const snapshots = pacePeriodicSnapshots(r, start + 180000, cursor);

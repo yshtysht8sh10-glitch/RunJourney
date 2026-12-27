@@ -14,7 +14,10 @@ test('same-owner FIFO writes share a durable ACK while every receipt remains lea
   const f = fixture(); const order: number[] = []; let ack!: () => void;
   const commit = jest.fn(() => new Promise<void>(resolve => { ack = resolve; }));
   const jobs = [1, 2, 3].map(i => f.queue.submit('running', owner, 2000, 1, async () => { order.push(i); return i; }, commit));
+  expect(f.queue.hasUnappliedInput('running', owner.sessionId, owner.startedAt)).toBe(true);
+  expect(f.queue.hasUnappliedInput('cycling', owner.sessionId, owner.startedAt)).toBe(false);
   await jest.advanceTimersByTimeAsync(0);
+  expect(f.queue.hasUnappliedInput('running', owner.sessionId, owner.startedAt)).toBe(false);
   expect(order).toEqual([1, 2, 3]); expect(f.port.acquire).toHaveBeenCalledTimes(3);
   expect(f.port.release).not.toHaveBeenCalled(); expect(f.queue.pendingCount).toBe(3);
   f.queue.requestStop('running'); const stopped = f.queue.close(owner);
