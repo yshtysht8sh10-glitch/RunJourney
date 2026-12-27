@@ -27,9 +27,9 @@ export class CyclingRecorder {
       diagnostics: { entries: [], counts: {}, processed: 0 } };
     return this.view(await this.repository.createActiveRun(run))!;
   }
-  async ingest(raws: RawLocationObservation[], appState = 'unknown') {
+  async ingest(raws: RawLocationObservation[], appState = 'unknown', deferCheckpoint = false) {
     const active = this.view(await this.repository.appendActiveObservations(raws, appState));
-    await this.repository.flushCheckpoint(); return active;
+    if (!deferCheckpoint) await this.repository.flushCheckpoint(); return active;
   }
   async pause(paused: boolean, at: number) { return this.view(await this.repository.transition(paused ? 'BREAK' : 'RUNNING', at)); }
   async prepareFinish(at: string) {

@@ -15,7 +15,7 @@ function run(): ActiveRun {
     points: [], distanceMeters: 0, features: { autoStop: true, break: true }, paceWorkout: createPaceWorkout({ ...DEFAULT_PACE_SETTINGS, enabled: true, voice: true }, start) };
   return r;
 }
-function notices() { return JSON.parse(jest.mocked(native.notifyBatch!).mock.calls.at(-1)![0]).notices as { type: string; message: string; expiresAt: number; priority: number; data: Record<string, number> }[]; }
+function notices() { return JSON.parse(jest.mocked(native.notifyBatch!).mock.calls.at(-1)![0]).notices as { type: string; message: string; scheduledAt?: number; expiresAt: number; priority: number; data: Record<string, number> }[]; }
 beforeEach(() => { resetNative(); jest.replaceProperty(Platform, 'OS', 'android'); jest.clearAllMocks(); jest.spyOn(Date, 'now').mockReturnValue(start + 60000); jest.spyOn(RunRepository, 'getRecentObservations').mockResolvedValue([]); });
 afterEach(() => jest.restoreAllMocks());
 test('hint is audio-only, once per candidate, cancelled, cooled down, then confirmed/resumed', async () => {
@@ -51,11 +51,12 @@ test('batch carries priorities for simultaneous 5min, pace and km lap, plus veri
   expect(lap.data.lapMs).toBeCloseTo(333333, -1);
   expect(lap.data.cumulativeSavingsSec).toBeCloseTo(375 - lap.data.activeMs / 1000, 8);
 });
-test('restored old callbacks retain original deadlines and never become fresh', async () => {
+test('restored state callbacks retain source time with a separate delivery deadline', async () => {
   const r = run(); r.events = [{ state: 'AUTO_STOP', source: 'sensor', timestamp: start, confirmedAt: start + 5000 }];
   await VoiceAnnouncement.updateRun(r);
-  expect(notices()[0].expiresAt).toBe(start + 20000);
-  expect(notices()[0].expiresAt).toBeLessThan(Date.now());
+  expect(notices()[0].expiresAt).toBe(Date.now() + 15000);
+  expect(notices()[0].scheduledAt).toBe(start + 5000);
+  expect(notices()[0].data.sourceAt).toBe(start + 5000);
 });
 test('native failure never changes GPS/history', async () => {
   const r = run(); const before = JSON.stringify(r);

@@ -9,6 +9,49 @@ function fixture(options: Parameters<typeof createMeasurementInputBuffer>[1] = {
 }
 beforeEach(() => { jest.useFakeTimers(); jest.setSystemTime(2000); });
 afterEach(() => { jest.useRealTimers(); });
+
+test('same-owner FIFO writes share a durable ACK while every receipt remains leased', async () => {
+  const f = fixture(); const order: number[] = []; let ack!: () => void;
+  const commit = jest.fn(() => new Promise<void>(resolve => { ack = resolve; }));
+  const jobs = [1, 2, 3].map(i => f.queue.submit('running', owner, 2000, 1, async () => { order.push(i); return i; }, commit));
+  expect(f.queue.hasUnappliedInput('running', owner.sessionId, owner.startedAt)).toBe(true);
+  expect(f.queue.hasUnappliedInput('cycling', owner.sessionId, owner.startedAt)).toBe(false);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(f.queue.hasUnappliedInput('running', owner.sessionId, owner.startedAt)).toBe(false);
+  expect(order).toEqual([1, 2, 3]); expect(f.port.acquire).toHaveBeenCalledTimes(3);
+  expect(f.port.release).not.toHaveBeenCalled(); expect(f.queue.pendingCount).toBe(3);
+  f.queue.requestStop('running'); const stopped = f.queue.close(owner);
+  ack(); await jest.advanceTimersByTimeAsync(0); await stopped;
+  expect(await Promise.all(jobs)).toEqual([1, 2, 3]);
+  expect(commit).toHaveBeenCalledTimes(1); expect(f.port.release).toHaveBeenCalledTimes(3);
+});
+
+test('failed grouped checkpoint rejects all affected receipts without replaying observations', async () => {
+  const f = fixture(), write = jest.fn(async () => 1), commit = jest.fn(async () => { throw Error('checkpoint failure'); });
+  const jobs = [1, 2, 3].map(() => f.queue.submit('running', owner, 2000, 1, write, commit));
+  const settled = Promise.allSettled(jobs); await jest.advanceTimersByTimeAsync(0);
+  expect((await settled).every(r => r.status === 'rejected')).toBe(true);
+  expect(write).toHaveBeenCalledTimes(3); expect(commit).toHaveBeenCalledTimes(1);
+  expect(f.port.release).toHaveBeenCalledTimes(3); expect(f.queue.pendingCount).toBe(0);
+});
+
+test('partial admission failure retains its ticket; a grouped release retry never repeats RAM writes or commit', async () => {
+  const f = fixture(); f.port.acquire.mockRejectedValueOnce(Error('admission ACK lost'));
+  f.port.release.mockRejectedValueOnce(Error('release ACK lost'));
+  const write = jest.fn(async () => 1), commit = jest.fn(async () => undefined);
+  const jobs = [1, 2, 3].map(() => f.queue.submit('running', owner, 2000, 1, write, commit));
+  await jest.advanceTimersByTimeAsync(50); expect(await Promise.all(jobs)).toEqual([1, 1, 1]);
+  expect(write).toHaveBeenCalledTimes(3); expect(commit).toHaveBeenCalledTimes(1);
+  expect(f.port.release).toHaveBeenCalledTimes(4);
+});
+
+test('different durable-store barriers cannot share a checkpoint', async () => {
+  const f = fixture(); const commitA = jest.fn(async () => undefined), commitB = jest.fn(async () => undefined);
+  const jobs = [f.queue.submit('running', owner, 2000, 1, async () => 1, commitA),
+    f.queue.submit('running', owner, 2000, 1, async () => 2, commitB)];
+  await jest.advanceTimersByTimeAsync(0); expect(await Promise.all(jobs)).toEqual([1, 2]);
+  expect(commitA).toHaveBeenCalledTimes(1); expect(commitB).toHaveBeenCalledTimes(1);
+});
 test.each(['read', 'acquire'] as const)('%s failure retains the same input and preserves FIFO through recovery', async stage => {
   const f = fixture(); f.port[stage].mockRejectedValueOnce(Error('control I/O'));
   const order: number[] = [];

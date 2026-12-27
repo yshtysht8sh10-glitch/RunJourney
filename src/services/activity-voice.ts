@@ -41,6 +41,8 @@ export type ActivityVoiceDependencies = {
   announcer?: typeof nativeAnnouncer;
   defaultItems?: VoiceItems;
   speedBasis?: 'lap'|'total';
+  inputPending?: (run: ActiveRun) => boolean;
+  latestInputAt?: () => number | undefined;
   repository: Pick<typeof RunRepository, 'getRecentObservations' | 'getActiveRun'>;
   storage: Pick<typeof SettingsStorage, 'getItem' | 'setItem'>;
   clockSettings: typeof ClockSettingsRepository;
@@ -299,9 +301,14 @@ async function updateGuidance(run: ActiveRun, stateOnly: boolean) {
     const key=`${run.id}:${id}`;
     if (sentNotices.has(key)||queuedIds.has(key)) return;
     if(pendingNotices.size>=2048){diagnosticLog('VOICE_DELIVERY_DEFERRED',key,'PENDING_CAPACITY',{runId:run.id});return;}
-    diagnosticLog('VOICE_GENERATED', run.id + ':' + id, type, { runId: run.id, generatedAt: now, sourceAt: at, expiresAt: at + ttl, minimumPaceIntervalSec: run.paceWorkout?.voiceIntervalSec ?? null });
-    const notice=JSON.parse(JSON.stringify({ id: key, type, message, generatedAt: now, queuedAt: now, expiresAt: at + ttl, priority, data: { ...snapshot, ...data } }));
-    pendingNotices.set(key,{runId:run.id,expiresAt:at+ttl,notice});queuedIds.add(key);notices.push(notice);
+    // Source/event time is immutable evidence, not the delivery budget. A late
+    // input must not create an already-expired notice. Native still cancels
+    // superseded state/event indices; retry keeps this original deadline.
+    const stateNotification = ['AUTO_STOP_CONFIRMED', 'AUTO_RESUME_CONFIRMED', 'BREAK', 'RESUME'].includes(type);
+    const expiresAt = (stateNotification ? now : at) + ttl;
+    diagnosticLog('VOICE_GENERATED', run.id + ':' + id, type, { runId: run.id, generatedAt: now, scheduledAt: at, sourceAt: at, expiresAt, minimumPaceIntervalSec: run.paceWorkout?.voiceIntervalSec ?? null });
+    const notice=JSON.parse(JSON.stringify({ id: key, type, message, generatedAt: now, queuedAt: now, scheduledAt: at, expiresAt, priority, data: { ...snapshot, sourceAt: at, ...data } }));
+    pendingNotices.set(key,{runId:run.id,expiresAt,notice});queuedIds.add(key);notices.push(notice);
   };
   const running = stateOf(run) === 'RUNNING' && !run.endedAt;
   const observations = (await voiceRepositoryPort.getRecentObservations(4000, now)).slice(-6).map(p => ({ ...p, accuracy: p.accuracy ?? undefined, speed: p.speed ?? undefined }));
@@ -386,7 +393,13 @@ async function updateGuidance(run: ActiveRun, stateOnly: boolean) {
     let cursor: PacePeriodicCursor | undefined;
     try { cursor = JSON.parse(native?.pacePeriodicState?.(run.id, schedule.configKey) ?? 'null') ?? undefined; }
     catch { /* Native ledger unavailable: leave slots unacknowledged for retry. */ }
-    if (cursor) for (const interval of pacePeriodicSnapshots(run, now, cursor, voiceDistancePolicy,voicePacePolicy)) {
+    // Preference/observation I/O may finish after this captured RUN has been
+    // superseded in RAM. A drained queue does not make that older snapshot
+    // current. Defer it; the already coalesced newer update owns the boundary.
+    const snapshotInputAt = Math.max(run.diagnostics?.counts.GPS_OBS_LAST_TIMESTAMP ?? -Infinity,
+      run.detector?.last?.timestamp ?? -Infinity, run.points.at(-1)?.timestamp ?? -Infinity);
+    const newerInputApplied = (dependencies.latestInputAt?.() ?? -Infinity) > snapshotInputAt;
+    if (cursor) for (const interval of pacePeriodicSnapshots(run, now, cursor, voiceDistancePolicy,voicePacePolicy,newerInputApplied || (dependencies.inputPending?.(run) ?? false))) {
       const id = `${run.id}:pace:${interval.configKey}:${interval.slot}`;
       // Do not use sentNotices here. Receipt/persistence ACK, not a JS send
       // attempt, owns deduplication and permits retry after a bridge failure.

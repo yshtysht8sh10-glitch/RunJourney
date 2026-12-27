@@ -8,12 +8,15 @@ import { CyclingVoice } from '@/services/cycling-voice';
 
 export const CYCLING_LOCATION_TASK_NAME = 'runjourney-cycling-location';
 export async function ingestCyclingLocationBatch(locations: Location.LocationObject[], receivedAt = Date.now(), appState = AppState.currentState ?? 'unknown') {
-  const updated = await deliverActivityLocations('cycling', locations, receivedAt, true,
+  let updated = await deliverActivityLocations('cycling', locations, receivedAt, true,
     () => CyclingRepository.getActive(), async locations => {
       CyclingSensorDiagnostics.gps(locations,receivedAt);
-      return CyclingRepository.ingest(locations.map(location => locationObservation(location, receivedAt)), appState);
-    });
+      return CyclingRepository.ingest(locations.map(location => locationObservation(location, receivedAt)), appState, true);
+    }, CyclingRepository.repository.flushCheckpoint);
   if (updated && !updated.endedAt) {
+    const latest = await CyclingRepository.getActive();
+    if (!latest || latest.id !== updated.id || latest.startedAt !== updated.startedAt || latest.endedAt) return updated;
+    updated = latest;
     if(updated.finishGoal&&updated.finishGoal.kind!=='manual'){
       // The shared goal STOP drains input leases: invoke only after delivery.
       // eslint-disable-next-line @typescript-eslint/no-require-imports

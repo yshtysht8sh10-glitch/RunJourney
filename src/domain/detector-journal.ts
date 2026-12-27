@@ -33,6 +33,8 @@ export function createDetectorJournalReplay(policy?:DistancePolicy) {
   let index = 0, ended = false;
   let admissions: ObservationAdmission[] = [], admissionSeen = false;
   let ordinal = -1;
+  // Missing metadata identifies recordings made before sparse-window repair.
+  let observationWindowMs = 10000;
   const mismatch = (record: JournalRecord, reason: string) => { if (result.mismatches.length < 100) result.mismatches.push(`${record.seq}:${reason}`); };
   return { push(record: JournalRecord) {
     ordinal++;
@@ -41,7 +43,9 @@ export function createDetectorJournalReplay(policy?:DistancePolicy) {
     if (record.kind === 'START') {
       if (ordinal !== 0 || session) mismatch(record, 'DUPLICATE_START');
       if (d.schema !== 1 || d.algorithm !== 'v4-f1476f7') mismatch(record, 'UNSUPPORTED_BASELINE');
-      session = new GpsObservationSession(d.lastPersisted, d.lastObserved); run = d.run;
+      observationWindowMs = d.observationWindowMs ?? 10000;
+      if (![10000, 15000].includes(observationWindowMs)) { mismatch(record, 'UNSUPPORTED_OBSERVATION_WINDOW'); return; }
+      session = new GpsObservationSession(d.lastPersisted, d.lastObserved, observationWindowMs); run = d.run;
     } else if (record.kind === 'FLUSH') {
       if (!session || pending || !session.gate.accept(d.timestamp, true)) mismatch(record, 'FLUSH_BOUNDARY');
     } else if (record.kind === 'BOUNDARY') {
@@ -49,7 +53,7 @@ export function createDetectorJournalReplay(policy?:DistancePolicy) {
       // Explicit external state mutation, including manual BREAK/resume and settings.
       if (!equalJournal(run, d.before)) mismatch(record, 'BOUNDARY_PRE_STATE');
       run = d.after;
-      if (d.reset) session = new GpsObservationSession(d.lastPersisted, d.lastObserved);
+      if (d.reset) session = new GpsObservationSession(d.lastPersisted, d.lastObserved, observationWindowMs);
     } else if (record.kind === 'INPUT') {
       if (!session || !run || pending) { mismatch(record, 'INPUT_BOUNDARY'); return; }
       if (!equalJournal(run, d.before)) mismatch(record, 'UNRECORDED_STATE_CHANGE');
