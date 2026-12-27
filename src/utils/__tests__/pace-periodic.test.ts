@@ -11,6 +11,29 @@ function run(minutes = 4): ActiveRun {
 }
 const cursor = { acceptedThrough: 0, activeFromMs: start };
 
+test('a delayed input queue cannot seal a partial boundary using wall time alone', () => {
+  const r = run(); r.features!.autoStop = true;
+  const all = r.points;
+  r.points = all.filter(p => p.timestamp <= start + 50000);
+  expect(pacePeriodicSnapshots(r, start + 90000, cursor)).toEqual([]);
+  r.points = all.filter(p => p.timestamp <= start + 75000);
+  const first = pacePeriodicSnapshots(r, start + 90000, cursor)[0];
+  expect(first.distanceMeters).toBeCloseTo(180, 1);
+  r.points = all.filter(p => p.timestamp <= start + 135000);
+  const second = pacePeriodicSnapshots(r, start + 150000, { ...cursor, acceptedThrough: 1 })[0];
+  expect(second.intervalSavingsSec).toBeCloseTo(second.savingsSec! - first.savingsSec!, 6);
+});
+
+test('a prolonged outage labels a partially observed boundary with its actual last valid time', () => {
+  const r = run(); r.points = r.points.filter(p => p.timestamp <= start + 50000);
+  const snapshot = pacePeriodicSnapshots(r, start + 120000, cursor)[0];
+  expect(snapshot.cumulativeQuality).toBe('STALE');
+  expect(snapshot.asOfAt).toBe(start + 50000);
+  expect(snapshot.intervalNumeric).toBe(false);
+  expect(snapshot.cumulativeNumeric).toBe(true);
+  expect(snapshot.message).toContain('最終の有効GPS');
+});
+
 test.each<PaceStatus>(['FAST', 'SLOW', 'ON_TARGET', 'UNKNOWN'])('every fixed interval exists for classification %s', status => {
   const r = run(); r.paceWorkout!.status = status;
   const snapshots = pacePeriodicSnapshots(r, start + 180000, cursor);
@@ -67,7 +90,9 @@ test.each(['gap', 'accuracy', 'missing-end', 'reverse', 'spike'] as const)('GPS 
   if (condition === 'missing-end') r.points = r.points.filter(p => p.timestamp < start + 60000);
   if (condition === 'reverse') r.points[5].timestamp = r.points[4].timestamp;
   if (condition === 'spike') r.points[5].latitude += 1;
-  const snapshot = pacePeriodicSnapshots(r, start + 75000, cursor)[0];
+  const pending = pacePeriodicSnapshots(r, start + 75000, cursor);
+  if (condition === 'missing-end') { expect(pending).toEqual([]); return; }
+  const snapshot = pending[0];
   if(condition==='reverse') {
     expect(snapshot.quality).toBe('DATA_INSUFFICIENT');expect(snapshot.cumulativeNumeric).toBe(false);expect(snapshot.distanceMeters).toBeUndefined();
   } else {

@@ -9,6 +9,7 @@ type Port = {
 };
 type Entry = { purpose: MeasurementPurpose; receivedAt: number; bytes: number; submitted: number;
   owner: MeasurementBinding | null; token?: string; acquired: boolean; written: boolean;
+  commit?: () => Promise<void>; commitSettled: boolean;
   reported?: string;
   write(owner: MeasurementBinding): Promise<unknown>; value?: unknown; error?: unknown;
   resolve(value: unknown): void; reject(error: unknown): void };
@@ -30,6 +31,24 @@ export function createMeasurementInputBuffer(port: Port, options: {
   const idle: (() => void)[] = [];
   const remove = (entry: Entry) => { pending.shift(); bytes -= entry.bytes; };
   const cancel = (entry: Entry, reason: string) => { report(reason, 1); remove(entry); entry.resolve(null); };
+  async function apply(e: Entry, expected?: MeasurementBinding): Promise<boolean> {
+    if (!e.acquired && !e.written) {
+      const active = e.token ? e.owner : await port.read();
+      if (!active || active.purpose !== e.purpose || !e.token && active.status !== 'ACTIVE'
+        || active.startedAt > e.receivedAt || e.owner && key(e.owner) !== key(active)
+        || expected && key(expected) !== key(active)) return false;
+      e.owner ??= active;
+      e.token ??= await port.token(e.owner);
+      await port.acquire(e.owner, e.token); e.acquired = true;
+    }
+    if (!e.written) {
+      // A callback can advance RAM even when it fails: never replay it.
+      e.written = true;
+      try { e.value = await e.write(e.owner!); }
+      catch (error) { e.error = error; report('WRITE_FAILED', 1); }
+    }
+    return true;
+  }
   async function pump() {
     if (running) return;
     running = true;
@@ -37,22 +56,28 @@ export function createMeasurementInputBuffer(port: Port, options: {
       while (pending.length) {
         const e = pending[0];
         try {
-          if (!e.acquired && !e.written) {
-            const active = e.token ? e.owner : await port.read();
-            if (!active || active.purpose !== e.purpose || !e.token && active.status !== 'ACTIVE'
-              || active.startedAt > e.receivedAt || e.owner && key(e.owner) !== key(active)) {
-              cancel(e, 'BINDING_CHANGED'); continue;
+          if (!await apply(e)) { cancel(e, 'BINDING_CHANGED'); continue; }
+          if (e.commit && !e.commitSettled) {
+            const group = [e];
+            // Apply already-admitted FIFO observations before waiting on disk.
+            // Each keeps its own Native receipt. Only identical fixed-store
+            // barriers can share a cumulative checkpoint; never cross owners.
+            for (const next of pending.slice(1, 32)) {
+              if (next.purpose !== e.purpose || next.commit !== e.commit || next.written
+                || next.owner && key(next.owner) !== key(e.owner!)) break;
+              try { if (!await apply(next, e.owner!)) break; }
+              catch { break; } // Retain a possibly admitted ticket for normal retry.
+              group.push(next);
             }
-            e.owner ??= active;
-            e.token ??= await port.token(e.owner);
-            await port.acquire(e.owner, e.token); e.acquired = true;
-          }
-          if (!e.written) {
-            // Mark before invocation: even a SQL failure may have advanced RAM
-            // diagnostics/observation state. That callback must not be replayed.
-            e.written = true;
-            try { e.value = await e.write(e.owner!); }
-            catch (error) { e.error = error; report('WRITE_FAILED', 1); }
+            try { await e.commit(); }
+            catch (error) {
+              for (const member of group) member.error ??= error;
+              report('WRITE_FAILED', group.length);
+            }
+            // Settled is not success: errors reject callers after release. The
+            // repository retains its latest RAM/checkpoint for STOP/retry.
+            for (const member of group) member.commitSettled = true;
+            if (group.length > 1) report('CHECKPOINT_BATCH', group.length);
           }
           await port.release(e.owner!, e.token!);
           remove(e);
@@ -91,14 +116,14 @@ export function createMeasurementInputBuffer(port: Port, options: {
   }
   return {
     submit<T>(purpose: MeasurementPurpose, owner: MeasurementBinding | null, receivedAt: number, size: number,
-      write: (fixed: MeasurementBinding) => Promise<T>): Promise<T | null> {
+      write: (fixed: MeasurementBinding) => Promise<T>, commit?: () => Promise<void>): Promise<T | null> {
       if (stopping.has(purpose) || owner && closed.has(key(owner))) { report('STOP_REQUESTED', 1); return Promise.resolve(null); }
       if (!Number.isFinite(receivedAt) || !Number.isFinite(size) || size < 0
         || pending.length >= (options.maxEntries ?? 128) || bytes + size > (options.maxBytes ?? 1048576)) {
         report('CAPACITY_REJECTED', 1); return Promise.reject(Error('GPS保留容量を超えました。診断ログを確認してください'));
       }
       return new Promise<T | null>((resolve, reject) => {
-        pending.push({ purpose, owner, receivedAt, bytes: size, submitted: now(), acquired: false, written: false,
+        pending.push({ purpose, owner, receivedAt, bytes: size, submitted: now(), acquired: false, written: false, commit, commitSettled: false,
           write, resolve: value => resolve(value as T | null), reject }); bytes += size;
         if (!timer) void pump();
       });

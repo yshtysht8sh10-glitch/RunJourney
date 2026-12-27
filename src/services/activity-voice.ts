@@ -299,9 +299,13 @@ async function updateGuidance(run: ActiveRun, stateOnly: boolean) {
     const key=`${run.id}:${id}`;
     if (sentNotices.has(key)||queuedIds.has(key)) return;
     if(pendingNotices.size>=2048){diagnosticLog('VOICE_DELIVERY_DEFERRED',key,'PENDING_CAPACITY',{runId:run.id});return;}
-    diagnosticLog('VOICE_GENERATED', run.id + ':' + id, type, { runId: run.id, generatedAt: now, sourceAt: at, expiresAt: at + ttl, minimumPaceIntervalSec: run.paceWorkout?.voiceIntervalSec ?? null });
-    const notice=JSON.parse(JSON.stringify({ id: key, type, message, generatedAt: now, queuedAt: now, expiresAt: at + ttl, priority, data: { ...snapshot, ...data } }));
-    pendingNotices.set(key,{runId:run.id,expiresAt:at+ttl,notice});queuedIds.add(key);notices.push(notice);
+    // Source/event time is immutable evidence, not the delivery budget. A late
+    // input must not create an already-expired notice. Native still cancels
+    // superseded state/event indices; retry keeps this original deadline.
+    const expiresAt = now + ttl;
+    diagnosticLog('VOICE_GENERATED', run.id + ':' + id, type, { runId: run.id, generatedAt: now, scheduledAt: at, sourceAt: at, expiresAt, minimumPaceIntervalSec: run.paceWorkout?.voiceIntervalSec ?? null });
+    const notice=JSON.parse(JSON.stringify({ id: key, type, message, generatedAt: now, queuedAt: now, scheduledAt: at, expiresAt, priority, data: { ...snapshot, sourceAt: at, ...data } }));
+    pendingNotices.set(key,{runId:run.id,expiresAt,notice});queuedIds.add(key);notices.push(notice);
   };
   const running = stateOf(run) === 'RUNNING' && !run.endedAt;
   const observations = (await voiceRepositoryPort.getRecentObservations(4000, now)).slice(-6).map(p => ({ ...p, accuracy: p.accuracy ?? undefined, speed: p.speed ?? undefined }));

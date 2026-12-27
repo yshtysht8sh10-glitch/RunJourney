@@ -33,6 +33,15 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
+test('late processed state keeps its source time but receives a fresh delivery deadline', async () => {
+  const r = run(); r.features!.autoStop = true;
+  r.events = [{ state: 'AUTO_STOP', source: 'sensor', timestamp: start + 30000, confirmedAt: start + 35000 }];
+  await VoiceAnnouncement.updateRun(r);
+  const notice = batches().flatMap(b => b.notices).find(n => n.type === 'AUTO_STOP_CONFIRMED');
+  expect(notice).toMatchObject({ generatedAt: start + 120000, scheduledAt: start + 35000,
+    expiresAt: start + 135000, data: { eventIndex: 0, sourceAt: start + 35000 } });
+});
+
 test('capable Native receives fixed snapshots, schedule and no legacy duplicate/TTL', async () => {
   const r = run(); await VoiceAnnouncement.updateRun(r);
   expect(paceNotices()).toHaveLength(2);

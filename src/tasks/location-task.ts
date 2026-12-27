@@ -16,7 +16,7 @@ type LocationTaskData = { locations: Location.LocationObject[] };
 /** Both device TaskManager and the isolated PC simulator enter this adapter. */
 export async function ingestLocationBatch(locations: Location.LocationObject[], receivedAt = Date.now(), appState = AppState.currentState ?? 'unknown') {
   const guarded = measurementOwnershipAvailable();
-  const updated = await deliverActivityLocations('running', locations, receivedAt, guarded,
+  let updated = await deliverActivityLocations('running', locations, receivedAt, guarded,
     () => RunRepository.getActiveRun(), async locations => {
     SensorDiagnostics.gps(locations, receivedAt);
 
@@ -24,14 +24,16 @@ export async function ingestLocationBatch(locations: Location.LocationObject[], 
       ? await RunRepository.appendActiveObservations(locations.map(location => locationObservation(location, receivedAt)), appState,
         observed => { void VoiceAnnouncement.updateState(observed); })
       : await RunRepository.appendActivePoints(locations.map(locationPoint));
-    // The Native input lease includes delayed SQLite checkpoints. STOP cannot
-    // release this purpose while a checkpoint is still writing its fixed store.
-    if (guarded) await RunRepository.flushCheckpoint();
     return updated;
-  });
+  }, guarded ? RunRepository.flushCheckpoint : undefined);
     // Auto-goal requests STOP only after the input lease is released, preventing
     // a finish barrier from waiting for its own write lease.
     if (updated) {
+      // A cumulative checkpoint may ACK several callbacks. Never send one of
+      // their older states after a newer RAM stop/resume has already been seen.
+      const latest = await RunRepository.getActiveRun();
+      if (!latest || latest.id !== updated.id || latest.startedAt !== updated.startedAt) return;
+      updated = latest;
       if (updated.endedAt) return;
       if (updated.finishGoal && updated.finishGoal.kind !== 'manual') {
         // Lazy load after task registration to avoid the service initialization cycle.
