@@ -49,7 +49,7 @@ private CLIに任意の第3引数（仮想分数）を追加し、95分は既存
 180分・seed49・修正後: 10,681入力、2,137保存点、24停止/再開遷移、179通知区間。
 区間数値179/179、累計数値179/179、重複なし。正常GPS・20秒精度低下・10秒欠測・20秒配送バッチ遅延・停止/低速前進を周期的に含む。
 PC実時間は約114秒。性能の端末換算や実TTS再生の証拠ではない。
-修正前の同一入力比較は継続中。
+修正前の同一入力比較結果は下記。
 
 長時間化の初回試行では95分シナリオ固有の100分自動終了と仮想ストールが競合しタイムアウト、
 目標時間変更後も折返し予約の95分専用期待値が成立しなかった。
@@ -66,3 +66,34 @@ PC実時間は修正前約124秒・修正後約114秒だが、実行順・キャ
 
 harness差分の独立レビューで、360分まで許可すると既存20,000バッチ容量と整合しないMinor YH-1を受領。
 今回検証した180分を上限に明示して拒否するよう修正し、容量上限は変更しない。
+
+## 実走ログと照合する条件（原因確定ではない）
+
+| 経路 | 現行コード上の条件 | 必要な実走証拠 |
+| --- | --- | --- |
+| Auto Stop設定 | `activity-service.ts` がSTART時に `features` を固定。設定画面の保存は次のSTART用ストアを更新し、既存RUNのsnapshotは更新しない | 当該RUNのfeaturesと設定時刻。設定OFFや操作忘れと決めつけない |
+| 停止・再開 | `run-model.ts` / `movement-inference.ts` がイベント時刻で精度・移動窓・candidate/resetを判定 | GPS受付間隔、品質、診断traceのSKIP/HOLD/RESET、停止・再開イベント |
+| 現在PACE | `pace-workout.ts` の30秒窓、5点以上、25秒被覆、最新点10秒以内、精度・移動確認。評価間隔が40秒超だとUNKNOWN | 配送バッチ間隔と計算対象時刻。取得不能と品質不成立を分離 |
+| 定期PACE | `pace-periodic.ts` の固定境界と `pace-evidence.ts` の累計/区間を使用。分類UNKNOWNだけでは省略しない。Auto Stop有効時は15秒の確定待ちがある | planned/generated時刻、snapshot品質・理由。ラップ通知と別経路であることに注意 |
+| GPS鮮度 | `pace-evidence.ts` が60秒以上古い有効点をSTALEとして明示。累計と区間の可否は別 | asOfAt、intervalNumeric/cumulativeNumeric、品質低下後の回復 |
+| ラップ | `activity-voice.ts` が距離境界と実走時間境界から生成。距離ラップの配送TTL30秒、5分通知20秒 | 境界→生成→dispatchedAt→nativeQueuedAtを照合 |
+| Native競合 | `RunAnnouncerService.kt` / `VoicePolicy.kt` では停止等のpriority>=80は割込み可能。ラップ70・5分40・PACE20は再生中本文を原則待つ | QUEUED/STARTED/DONE、中断・defer・取消・失敗のログ |
+| TTS | 同Serviceの合成タイムアウトは3～8秒、adaptive本文watchdogは45秒。30～40秒遅延の原因と断定しない | SYNTHESIS系、STARTED、DONE、PLAYBACK_TIMEOUT、音声フォーカス・routeの実記録 |
+
+v41のインストールAPKを停止・更新なしに読み取って照合:
+SHA256 `2ea2163a9e0c61af8e9fe6ba4ed58d2d1123ab8ac3c993a880bac561219aa1e8`、
+Test署名 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`。
+凍結v41と一致し、mainとビルド元の差はない。RUN/DB/設定/診断は取得・変更していない。
+
+## セーブポイント
+
+- 製品コード: `cb7d8b7`、harness最終: `81a17ee`。両方の独立レビューAPPROVED、Minor YH-1解消。
+- 全体回帰: 129 suite / 881 tests成功、約188秒。製品コードはcb7以降不変。
+  harness上限変更後に関連6件を再実行し成功。型チェック・Lintも成功。
+- Native製品コードの変更なし。実Native TTSを通した3時間試験は未実施。
+- main未統合、Draft PR #156。APK作成・更新なし。関連IssueのCloseなし。
+- ソース・合成試験証跡を保存済み。端末データは未変更であり、今回のDB更新前後比較を実施したという意味ではない。
+- 次の作業: 計測終了・保存済みの確認後に既存の読取り専用回収を行い、12/25 RUNのfeatures、GPS診断、音声の各段階を照合する。
+  確認がないまま回収Instrumentationを起動しない。実走試験は依頼しない。
+- 利用枠の終了時確認: 5時間枠40%残、週間枠76%残。着手時との差はアカウント全体の消費で、独立レビューや他チャットを含み、本作業単独の消費と断定できない。
+  全作業の実績時間は未計測。試験ごとの実時間だけを上記に記録。
