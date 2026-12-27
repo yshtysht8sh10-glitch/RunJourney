@@ -6,6 +6,7 @@ import { ActiveRun } from '@/types/run';
 import { Platform } from 'react-native';
 import { resetNative } from '@/test/native-driver';
 import { MeasurementSessions } from '@/services/measurement-sessions';
+import { ClockSettingsRepository } from '@/repositories/clock-settings';
 
 jest.mock('../../../modules/run-announcer', () => ({ __esModule: true, default: {
   pacePeriodicVersion: jest.fn(() => 1), pacePeriodicState: jest.fn(),
@@ -62,6 +63,25 @@ test('live coordinator forwards pending input so control backlog is not sealed a
   expect(pending).toHaveBeenCalledWith('running', r.id, start); expect(paceNotices()).toHaveLength(0);
   pending.mockReturnValue(false); r.points = all.filter(p => p.timestamp <= start + 80000);
   await VoiceAnnouncement.updateRun(r);
+  expect(paceNotices()[0].data.pacePeriodicSnapshot.intervalNumeric).toBe(true);
+});
+
+test('an older in-flight snapshot cannot seal a slot after the input queue has drained', async () => {
+  const old = run(); const all = old.points; old.features!.autoStop = true;
+  old.points = all.filter(p => p.timestamp <= start + 50000);
+  const fresh = { ...old, points: all.filter(p => p.timestamp <= start + 80000) };
+  const pending = jest.spyOn(MeasurementSessions, 'hasUnappliedInput').mockReturnValue(true);
+  const latest = jest.spyOn(RunRepository, 'latestObservationPoint').mockReturnValue(old.points.at(-1)!);
+  const settings = await ClockSettingsRepository.get(); let release!: (v: typeof settings) => void; let waiting = false;
+  const gate = new Promise<typeof settings>(resolve => { release = resolve; });
+  jest.spyOn(ClockSettingsRepository, 'get').mockImplementationOnce(() => { waiting = true; return gate; });
+  const first = VoiceAnnouncement.updateRun(old);
+  for (let i = 0; i < 1000 && !waiting; i++) await Promise.resolve();
+  expect(waiting).toBe(true);
+  pending.mockReturnValue(false); latest.mockReturnValue(fresh.points.at(-1)!);
+  const second = VoiceAnnouncement.updateRun(fresh); release(settings); await Promise.all([first, second]);
+  expect(paceNotices()).toHaveLength(1);
+  expect(paceNotices()[0].data.pacePeriodicSnapshot.distanceMeters).toBeCloseTo(180, 1);
   expect(paceNotices()[0].data.pacePeriodicSnapshot.intervalNumeric).toBe(true);
 });
 

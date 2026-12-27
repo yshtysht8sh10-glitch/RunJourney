@@ -42,6 +42,7 @@ export type ActivityVoiceDependencies = {
   defaultItems?: VoiceItems;
   speedBasis?: 'lap'|'total';
   inputPending?: (run: ActiveRun) => boolean;
+  latestInputAt?: () => number | undefined;
   repository: Pick<typeof RunRepository, 'getRecentObservations' | 'getActiveRun'>;
   storage: Pick<typeof SettingsStorage, 'getItem' | 'setItem'>;
   clockSettings: typeof ClockSettingsRepository;
@@ -392,7 +393,13 @@ async function updateGuidance(run: ActiveRun, stateOnly: boolean) {
     let cursor: PacePeriodicCursor | undefined;
     try { cursor = JSON.parse(native?.pacePeriodicState?.(run.id, schedule.configKey) ?? 'null') ?? undefined; }
     catch { /* Native ledger unavailable: leave slots unacknowledged for retry. */ }
-    if (cursor) for (const interval of pacePeriodicSnapshots(run, now, cursor, voiceDistancePolicy,voicePacePolicy,dependencies.inputPending?.(run) ?? false)) {
+    // Preference/observation I/O may finish after this captured RUN has been
+    // superseded in RAM. A drained queue does not make that older snapshot
+    // current. Defer it; the already coalesced newer update owns the boundary.
+    const snapshotInputAt = Math.max(run.diagnostics?.counts.GPS_OBS_LAST_TIMESTAMP ?? -Infinity,
+      run.detector?.last?.timestamp ?? -Infinity, run.points.at(-1)?.timestamp ?? -Infinity);
+    const newerInputApplied = (dependencies.latestInputAt?.() ?? -Infinity) > snapshotInputAt;
+    if (cursor) for (const interval of pacePeriodicSnapshots(run, now, cursor, voiceDistancePolicy,voicePacePolicy,newerInputApplied || (dependencies.inputPending?.(run) ?? false))) {
       const id = `${run.id}:pace:${interval.configKey}:${interval.slot}`;
       // Do not use sentNotices here. Receipt/persistence ACK, not a JS send
       // attempt, owns deduplication and permits retry after a bridge failure.

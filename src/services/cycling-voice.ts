@@ -29,6 +29,7 @@ function createContext(runId:string,generation:number):Context {
  const cues=createGoalCues({repository:CyclingRepository.repository,settings:settings.cues,open:cyclingDatabase,policy:CYCLING_PROFILE.distance,diagnosticPurpose:'cycling',announcer});
  const voice=createActivityVoice({repository:CyclingRepository.repository,storage:settings.storage,clockSettings:settings.clock,
   inputPending:run=>MeasurementSessions.hasUnappliedInput?.('cycling',run.id,Date.parse(run.startedAt))??false,
+  latestInputAt:()=>CyclingRepository.repository.latestObservationPoint()?.timestamp,
   warningSettings:settings.warning,cueSettings:settings.cues,cues,audio:CyclingAdaptiveAudio,announcer,
   diagnosticPurpose:'cycling',distancePolicy:CYCLING_PROFILE.distance,pacePolicy:CYCLING_PROFILE.pace,defaultItems:{...DEFAULT_VOICE_ITEMS,speed:CYCLING_PROFILE.voice.defaultSpeed},speedBasis:CYCLING_PROFILE.voice.speedBasis});
  context={runId,generation,voice,cues,scope};return context;

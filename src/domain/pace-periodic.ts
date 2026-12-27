@@ -43,6 +43,7 @@ export function pacePeriodicSnapshots(run: ActiveRun, now: number, cursor: PaceP
   if (!schedule?.enabled || !Number.isFinite(now) || !Number.isSafeInteger(cursor.acceptedThrough) || cursor.acceptedThrough < 0
     || !Number.isFinite(cursor.activeFromMs) || cursor.activeFromMs < schedule.startedAt) return [];
   const due = Math.floor((now - schedule.startedAt) / schedule.intervalMs);
+  if (cursor.acceptedThrough >= due) return [];
   // A wall-clock timer cannot prove that queued GPS has reached a boundary.
   // Use processed event time for settling; an actual prolonged outage still
   // produces explicitly stale cumulative values instead of waiting forever.

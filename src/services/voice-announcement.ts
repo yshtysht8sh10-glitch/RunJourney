@@ -11,5 +11,6 @@ import { MeasurementSessions } from './measurement-sessions';
 export { createActivityVoice } from './activity-voice';
 export const VoiceAnnouncement = createActivityVoice({ repository: RunRepository, storage: SettingsStorage,
   inputPending: run => MeasurementSessions.hasUnappliedInput?.('running', run.id, Date.parse(run.startedAt)) ?? false,
+  latestInputAt: () => RunRepository.latestObservationPoint()?.timestamp,
   clockSettings: ClockSettingsRepository, warningSettings: GoalWarningSettingsRepository,
   cueSettings: GoalCueSettings, cues: GoalCues, audio: AdaptiveAudio });
