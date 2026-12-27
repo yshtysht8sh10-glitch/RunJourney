@@ -60,13 +60,17 @@ export function observationToPoint(raw: RawLocationObservation): LocationPoint {
 
 /** RAM lifetime is one JS session. Persist aggregates with existing diagnostic counts. */
 export class GpsObservationSession {
-  readonly buffer = new RollingObservationBuffer();
+  // The detector already accepts three sparse fixes across maxGapMs. Keep
+  // that evidence upstream too; a 10s buffer loses the third 5s+ fix before
+  // detectStop can apply its existing sparse-fix fallback.
+  readonly buffer: RollingObservationBuffer;
   readonly gate: GpsPersistenceGate;
   private lastObservation: number;
   private lastCallback?: number;
   private lastAppState?: string;
   latestPoint: LocationPoint | null = null;
-  constructor(lastPersisted: number | undefined, lastObserved: number | undefined) {
+  constructor(lastPersisted: number | undefined, lastObserved: number | undefined, private evidenceWindowMs: number = RUN_CONTROL.maxGapMs) {
+    this.buffer = new RollingObservationBuffer(evidenceWindowMs);
     this.gate = new GpsPersistenceGate(lastPersisted);
     this.lastObservation = Math.max(lastPersisted ?? -Infinity, lastObserved ?? -Infinity);
   }
@@ -118,7 +122,7 @@ export class GpsObservationSession {
         incrementObservationCount(counts, 'INVALID_COORDINATES'); report(raw, 'INVALID_COORDINATES'); continue;
       }
       this.latestPoint = observationToPoint(raw);
-      accepted.push({ point: this.latestPoint, persist: this.gate.accept(raw.timestamp), window: this.buffer.getRecent(10_000, raw.timestamp).map(observationToPoint), receivedAt: raw.receivedAt });
+      accepted.push({ point: this.latestPoint, persist: this.gate.accept(raw.timestamp), window: this.buffer.getRecent(this.evidenceWindowMs, raw.timestamp).map(observationToPoint), receivedAt: raw.receivedAt });
       report(raw, 'EVALUATED');
     }
     this.lastAppState = appState;

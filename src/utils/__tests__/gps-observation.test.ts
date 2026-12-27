@@ -147,7 +147,7 @@ test('30 minute 1s stream remains approximately 360 persisted points with bounde
   for (let t = 0; t < 1800000; t += 1000) persisted += session.ingest([raw(t)], counts, 'active', 0).filter(p => p.persist).length;
   expect(persisted).toBe(360);
   expect(counts.GPS_OBS_COUNT).toBe(1800);
-  expect(session.buffer.getRecent()).toHaveLength(11);
+  expect(session.buffer.getRecent()).toHaveLength(16);
   expect(Object.keys(counts).length).toBeLessThan(100);
 });
 

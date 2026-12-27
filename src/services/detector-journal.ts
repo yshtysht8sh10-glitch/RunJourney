@@ -63,7 +63,7 @@ export class DetectorJournalRecorder {
     this.emit('START', () => {
       this.last = detectorSnapshot(run);
       return { schema: 1, algorithm: 'v4-f1476f7', sourceSHA: 'f1476f7947779b0fa4aeb28a054efd44255ef0c8', buildGitHash: this.buildGitHash,
-        coverage: 'JS_SUBMITTED_ONLY', run: this.last, lastPersisted, lastObserved };
+        observationWindowMs: 15000, coverage: 'JS_SUBMITTED_ONLY', run: this.last, lastPersisted, lastObserved };
     });
   }
   input(run: ActiveRun, raws: RawLocationObservation[], appState: string) {
