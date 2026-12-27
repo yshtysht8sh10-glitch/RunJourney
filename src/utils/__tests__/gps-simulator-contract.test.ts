@@ -1,4 +1,6 @@
+import fs from 'node:fs';
 import native from '../../../modules/run-announcer';
+import type { PacePeriodicSnapshot } from '@/domain/pace-periodic';
 import { GpsSimulator } from '@/test/gps-simulator';
 import { GpsBatchReplay, type ReplayBatch } from '@/test/gps-batch-replay';
 import { ingestLocationBatch } from '@/tasks/location-task';
@@ -17,7 +19,7 @@ jest.mock('../../../modules/run-announcer', () => ({ __esModule: true, default: 
 const start = 1800000000000;
 let clock = start;
 let cursor: { acceptedThrough: number; activeFromMs: number } | undefined;
-let snapshots: { slot: number; startAt: number; endAt: number; quality: string }[];
+let snapshots: PacePeriodicSnapshot[];
 beforeEach(() => {
   resetNative(); cursor = undefined; snapshots = []; clock = start; jest.clearAllMocks();
   jest.spyOn(Date, 'now').mockImplementation(() => clock);
@@ -37,8 +39,11 @@ beforeEach(() => {
 afterEach(() => jest.restoreAllMocks());
 
 test('receive-order replay enters the real adapter/SQL and current fixed-period PACE contract', async () => {
-  const sim = new GpsSimulator(49, start), batches: ReplayBatch[] = [];
-  for (let sec = 0; sec <= 6 * 60; sec++) {
+  const minutes = Number(process.env.RUNJOURNEY_SIM_MINUTES ?? 6);
+  expect(Number.isInteger(minutes) && minutes >= 6 && minutes <= 360).toBe(true);
+  const cpuStart = performance.now();
+  const sim = new GpsSimulator(Number(process.env.RUNJOURNEY_SIM_SEED ?? 49), start), batches: ReplayBatch[] = [];
+  for (let sec = 0; sec <= minutes * 60; sec++) {
     const locations = sim.step();
     if (locations.length) batches.push({ receivedAt: sim.now, appState: sec % 90 < 30 ? 'active' : 'background', locations });
   }
@@ -53,12 +58,24 @@ test('receive-order replay enters the real adapter/SQL and current fixed-period 
   const saved = await RunRepository.finishActiveRun(new Date(clock).toISOString());
   expect(saved?.points.length).toBeGreaterThan(60);
   await expect((await database()).list(true).then(rows => rows.map(row => row.id))).resolves.toEqual([run.id]);
-  expect(snapshots.length).toBeGreaterThanOrEqual(5);
+  expect(snapshots.length).toBeGreaterThanOrEqual(minutes - 1);
   expect(new Set(snapshots.map(s => s.slot)).size).toBe(snapshots.length);
   for (const s of snapshots) { expect(s.startAt).toBe(start + (s.slot - 1) * 60000); expect(s.endAt).toBe(start + s.slot * 60000); }
   expect(snapshots.some(s => s.quality === 'READY')).toBe(true);
+  expect(snapshots.every(s => s.cumulativeNumeric)).toBe(true);
+  expect(snapshots.filter(s => s.intervalNumeric).length / snapshots.length).toBeGreaterThan(.95);
   expect(JSON.stringify(batches)).toBe(inputBefore);
-}, 30000);
+  if (process.env.RUNJOURNEY_SIM_REPORT) fs.writeFileSync(process.env.RUNJOURNEY_SIM_REPORT, JSON.stringify({
+    seed: sim.seed, virtualMinutes: minutes, realMs: performance.now() - cpuStart,
+    inputs: batches.reduce((n, b) => n + b.locations.length, 0), savedPoints: saved!.points.length,
+    transitions: saved!.events?.map(e => ({ state: e.state, at: e.timestamp, confirmedAt: e.confirmedAt })),
+    numeric: { slots: snapshots.length, interval: snapshots.filter(s => s.intervalNumeric).length,
+      cumulative: snapshots.filter(s => s.cumulativeNumeric).length },
+    snapshots, limitations: ['Synthetic GPS and background AppState, not physical screen OFF/Doze.',
+      'PC SQLite and fake Native receipt/ACK; no real TTS start, completion, Bluetooth or audibility.',
+      'This receive-order scenario does not inject the separate 95-minute scenario\'s 6-second storage stalls.'],
+  }, null, 2), { flag: 'wx' });
+}, 180000);
 
 test('replay preserves duplicate/reversed fix order, pause clock and input ownership', () => {
   const sim = new GpsSimulator(3, start), fixes = [sim.step()[0], sim.step()[0]];
