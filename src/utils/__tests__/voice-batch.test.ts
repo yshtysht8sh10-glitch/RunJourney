@@ -15,7 +15,7 @@ function run(): ActiveRun {
     points: [], distanceMeters: 0, features: { autoStop: true, break: true }, paceWorkout: createPaceWorkout({ ...DEFAULT_PACE_SETTINGS, enabled: true, voice: true }, start) };
   return r;
 }
-function notices() { return JSON.parse(jest.mocked(native.notifyBatch!).mock.calls.at(-1)![0]).notices as { type: string; message: string; expiresAt: number; priority: number; data: Record<string, number> }[]; }
+function notices() { return JSON.parse(jest.mocked(native.notifyBatch!).mock.calls.at(-1)![0]).notices as { type: string; message: string; scheduledAt?: number; expiresAt: number; priority: number; data: Record<string, number> }[]; }
 beforeEach(() => { resetNative(); jest.replaceProperty(Platform, 'OS', 'android'); jest.clearAllMocks(); jest.spyOn(Date, 'now').mockReturnValue(start + 60000); jest.spyOn(RunRepository, 'getRecentObservations').mockResolvedValue([]); });
 afterEach(() => jest.restoreAllMocks());
 test('hint is audio-only, once per candidate, cancelled, cooled down, then confirmed/resumed', async () => {
