@@ -51,11 +51,12 @@ test('batch carries priorities for simultaneous 5min, pace and km lap, plus veri
   expect(lap.data.lapMs).toBeCloseTo(333333, -1);
   expect(lap.data.cumulativeSavingsSec).toBeCloseTo(375 - lap.data.activeMs / 1000, 8);
 });
-test('restored old callbacks retain original deadlines and never become fresh', async () => {
+test('restored state callbacks retain source time with a separate delivery deadline', async () => {
   const r = run(); r.events = [{ state: 'AUTO_STOP', source: 'sensor', timestamp: start, confirmedAt: start + 5000 }];
   await VoiceAnnouncement.updateRun(r);
-  expect(notices()[0].expiresAt).toBe(start + 20000);
-  expect(notices()[0].expiresAt).toBeLessThan(Date.now());
+  expect(notices()[0].expiresAt).toBe(Date.now() + 15000);
+  expect(notices()[0].scheduledAt).toBe(start + 5000);
+  expect(notices()[0].data.sourceAt).toBe(start + 5000);
 });
 test('native failure never changes GPS/history', async () => {
   const r = run(); const before = JSON.stringify(r);
