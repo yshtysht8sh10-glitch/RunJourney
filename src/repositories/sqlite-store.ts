@@ -5,6 +5,7 @@ import { PAGE_SCHEMA, migratePageIndex, stampRow } from './paged-store';
 import { hashText, PAGE_ROWS, StreamKind } from '../domain/pages';
 import { safePaceMetadata } from '../domain/pace-workout';
 import type { DistancePolicy, PaceValidationPolicy } from '../domain/measurement-profile';
+import type { SaveDraftProfiler, SaveDraftTrace } from './save-draft-performance';
 
 export interface SqlConnection {
   execAsync(sql: string): Promise<void>;
@@ -69,7 +70,21 @@ export class SqliteStore {
   private initialized = false;
   private fatal: Error | undefined;
   diagnosticWarning: string | undefined;
-  constructor(readonly db: SqlConnection, private readonly distancePolicy?: DistancePolicy, private readonly pacePolicy?: PaceValidationPolicy) {}
+  private activeTrace?: SaveDraftTrace;
+  constructor(readonly db: SqlConnection, private readonly distancePolicy?: DistancePolicy, private readonly pacePolicy?: PaceValidationPolicy,
+    private readonly profiler?: SaveDraftProfiler) {
+    if (profiler) this.db = {
+      execAsync: sql => this.activeTrace ? this.activeTrace.sql('sqlControlMs', () => db.execAsync(sql)) : db.execAsync(sql),
+      runAsync: (sql, ...params) => this.activeTrace ? this.activeTrace.sql('sqlWriteMs', () => db.runAsync(sql, ...params)) : db.runAsync(sql, ...params),
+      getAllAsync: <T,>(sql: string, ...params: (string|number|null)[]) => this.activeTrace ? this.activeTrace.sql('sqlReadMs', () => db.getAllAsync<T>(sql, ...params)) : db.getAllAsync<T>(sql, ...params),
+    };
+  }
+  private phase(name: string) { this.activeTrace?.phase(name); }
+  private canonical(value: unknown) { return this.activeTrace ? this.activeTrace.sync('canonicalMs', () => canonical(value)) : canonical(value); }
+  private hash(value: string) { return this.activeTrace ? this.activeTrace.sync('hashMs', () => hashText(value)) : hashText(value); }
+  private stamp(id: string, kind: StreamKind, seq: number, payload: string) {
+    return stampRow(this.db, id, kind, seq, payload, this.activeTrace ? text => this.hash(text) : undefined);
+  }
   private exclusive<T>(fn: () => Promise<T>): Promise<T> {
     const result = this.queue.then(fn, fn);
     this.queue = result.then(() => undefined, () => undefined); return result;
@@ -94,11 +109,15 @@ export class SqliteStore {
     if (result.some(row => row.quick_check !== 'ok')) throw new Error('SQLite整合性検証に失敗しました');
     this.initialized = true;
   }
-  atomic<T>(fn: (store: SqliteStore) => Promise<T>): Promise<T> {
+  atomic<T>(fn: (store: SqliteStore) => Promise<T>, trace?: SaveDraftTrace): Promise<T> {
+    trace?.phase('queue');
     return this.exclusive(async () => {
-      await this.initialize(); await this.db.execAsync('BEGIN IMMEDIATE');
-      try { const result = await fn(this); await this.db.execAsync('COMMIT'); return result; }
-      catch (error) { return this.rollback(error); }
+      const previous = this.activeTrace; this.activeTrace = trace;
+      try {
+        this.phase('initialize'); await this.initialize(); this.phase('begin'); await this.db.execAsync('BEGIN IMMEDIATE');
+        try { this.phase('transaction_body'); const result = await fn(this); this.phase('commit'); await this.db.execAsync('COMMIT'); return result; }
+        catch (error) { this.phase('rollback'); return await this.rollback(error); }
+      } finally { this.activeTrace = previous; }
     });
   }
   private async rollback(original: unknown): Promise<never> {
@@ -117,10 +136,10 @@ export class SqliteStore {
     await this.db.runAsync(`DELETE FROM ${table} WHERE run_id=?`, id);
     await this.db.runAsync('DELETE FROM run_row_hash WHERE run_id=? AND kind=?', id, kind);
     if (value === undefined) return;
-    const parts = chunks(canonical(value));
+    const parts = chunks(this.canonical(value));
     for (let i = 0; i < parts.length; i++) {
       await this.db.runAsync(`INSERT INTO ${table}(run_id,chunk,payload) VALUES(?,?,?)`, id, i, parts[i]);
-      await stampRow(this.db, id, kind, i, parts[i]);
+      await this.stamp(id, kind, i, parts[i]);
     }
   }
   private async readPart(table: PartTable, id: string): Promise<unknown> {
@@ -156,13 +175,15 @@ export class SqliteStore {
     return run;
   }
   async writeRun(run: ActiveRun, status: 'draft' | 'completed', preserveDiagnostics = false) {
+    this.phase('header');
     const [existing] = await this.db.getAllAsync<Header>('SELECT * FROM runs WHERE id=?', run.id);
     if (existing?.status === 'completed' && (status === 'draft' || existing.started_at !== run.startedAt || existing.ended_at !== run.endedAt || existing.distance !== run.distanceMeters)) throw new Error('確定済み走行の元の値を上書きできません');
     const { points, events, diagnostics, recovery, stopOverrides, paceWorkout, ...coreMetadata } = run;
     const pace = safePaceMetadata(paceWorkout,this.pacePolicy);
     const metadata = { ...coreMetadata, ...(pace ? { paceWorkout: pace } : {}) };
     if ('_sqlitePresence' in metadata) throw new Error('予約されたメタデータ名です');
-    const effective = effectiveRun(run, undefined, this.distancePolicy);
+    this.phase('recalculate'); const effective = effectiveRun(run, undefined, this.distancePolicy);
+    this.phase('gps_verify');
     if (!existing) await this.db.runAsync('INSERT INTO runs(id,status,started_at,ended_at,distance,trashed_at,effective_distance,effective_time,position) VALUES(?,?,?,?,?,?,?,?,(SELECT coalesce(max(position),0)+1 FROM runs))', run.id, 'draft', run.startedAt, run.endedAt ?? null, run.distanceMeters, (run as RunRecord).trashedAt ?? null, effective.distanceMeters, effective.activeRunningTime);
     const [{ total: previousCount }] = await this.db.getAllAsync<{ total: number }>('SELECT count(*) AS total FROM gps_points WHERE run_id=?', run.id);
     const positions = new Map<string, number[]>();
@@ -170,23 +191,23 @@ export class SqliteStore {
       const rows = await this.db.getAllAsync<{ seq: number; payload: string; hash: string }>("SELECT p.seq,p.payload,h.hash FROM gps_points p LEFT JOIN run_row_hash h ON h.run_id=p.run_id AND h.kind='gps' AND h.seq=p.seq WHERE p.run_id=? AND p.seq>=? ORDER BY p.seq LIMIT ?", run.id, start, PAGE_ROWS);
       if (!rows.length) throw new Error('Raw GPSの欠落を拒否しました');
       for (let i=0;i<rows.length;i++) {
-        const point=rows[i], hash=hashText(point.payload);
+        const point=rows[i], hash=this.hash(point.payload);
         if (point.seq!==start+i || hash!==point.hash) throw new Error('Raw GPSの順序・SHA-256異常を拒否しました');
         positions.set(hash,[...(positions.get(hash)??[]),point.seq]);
       }
     }
-    const order: number[] = []; let nextSeq = previousCount;
+    this.phase('gps_match'); const order: number[] = []; let nextSeq = previousCount;
     for (const point of points) {
-      const payload = canonical(point), matches = positions.get(hashText(payload));
+      const payload = this.canonical(point), matches = positions.get(this.hash(payload));
       const seq = matches?.shift() ?? nextSeq++;
       if (seq >= previousCount) {
         await this.db.runAsync('INSERT INTO gps_points(run_id,seq,payload) VALUES(?,?,?)', run.id, seq, payload);
-        await stampRow(this.db, run.id, 'gps', seq, payload);
+        await this.stamp(run.id, 'gps', seq, payload);
       }
       order.push(seq);
     }
     if ([...positions.values()].some(values => values.length)) throw new Error('Raw GPSの変更・欠落を拒否しました');
-    const oldOrder = await this.db.getAllAsync<{ seq: number }>('SELECT seq FROM gps_order WHERE run_id=? ORDER BY position', run.id);
+    this.phase('gps_order'); const oldOrder = await this.db.getAllAsync<{ seq: number }>('SELECT seq FROM gps_order WHERE run_id=? ORDER BY position', run.id);
     if (existing?.status === 'completed' && canonical(oldOrder.map(row => row.seq)) !== canonical(order)) throw new Error('確定済みRaw GPSの順序変更を拒否しました');
     const prefix = oldOrder.every((row, i) => row.seq === order[i]);
     if (prefix) {
@@ -195,39 +216,48 @@ export class SqliteStore {
       await this.db.runAsync('DELETE FROM gps_order WHERE run_id=?', run.id);
       for (let i = 0; i < order.length; i++) await this.db.runAsync('INSERT INTO gps_order(run_id,position,seq) VALUES(?,?,?)', run.id, i, order[i]);
     }
-    const [{total:oldEventCount}] = await this.db.getAllAsync<{total:number}>('SELECT count(*) AS total FROM run_events WHERE run_id=?',run.id);
+    this.phase('events'); const [{total:oldEventCount}] = await this.db.getAllAsync<{total:number}>('SELECT count(*) AS total FROM run_events WHERE run_id=?',run.id);
     for(let start=0;start<oldEventCount;start+=PAGE_ROWS){
       const rows=await this.db.getAllAsync<{seq:number;payload:string}>('SELECT seq,payload FROM run_events WHERE run_id=? AND seq>=? ORDER BY seq LIMIT ?',run.id,start,PAGE_ROWS);
-      if(!rows.length||rows.some((row,i)=>row.seq!==start+i||row.payload!==canonical(events?.[start+i])))throw new Error('元イベントの変更・欠落を拒否しました');
+      if(!rows.length||rows.some((row,i)=>row.seq!==start+i||row.payload!==this.canonical(events?.[start+i])))throw new Error('元イベントの変更・欠落を拒否しました');
     }
     for (let i = oldEventCount; i < (events?.length ?? 0); i++) {
-      const payload = canonical(events![i]);
+      const payload = this.canonical(events![i]);
       await this.db.runAsync('INSERT INTO run_events(run_id,seq,payload) VALUES(?,?,?)', run.id, i, payload);
-      await stampRow(this.db, run.id, 'events', i, payload);
+      await this.stamp(run.id, 'events', i, payload);
     }
+    this.phase('metadata');
     await this.writePart('run_metadata', run.id, { ...metadata, _sqlitePresence: { events: events !== undefined, diagnostics: diagnostics !== undefined, points: points.length, eventCount: events?.length ?? 0 } });
+    this.phase('operations');
     await this.writePart('run_operations', run.id, recovery !== undefined || stopOverrides !== undefined ? { recovery, stopOverrides } : undefined);
     if (preserveDiagnostics) {
       if (diagnostics !== undefined && new TextEncoder().encode(canonical(diagnostics)).byteLength > 4 * 1024 * 1024) throw new Error('移行Diagnosticsが4MiBを超えています。原データを保持して停止します');
       await this.writePart('run_diagnostics', run.id, diagnostics);
     }
+    this.phase('header_update');
     await this.db.runAsync('UPDATE runs SET status=?,started_at=?,ended_at=?,distance=?,trashed_at=?,effective_distance=?,effective_time=? WHERE id=?', status, run.startedAt, run.endedAt ?? null, run.distanceMeters, (run as RunRecord).trashedAt ?? null, effective.distanceMeters, effective.activeRunningTime, run.id);
     await this.db.runAsync('INSERT OR REPLACE INTO run_stream_state(run_id,points,events,error) VALUES(?,?,?,NULL)', run.id, points.length, events?.length ?? 0);
   }
   getRun(id: string) { return this.atomic(s => s.readRun(id)); }
-  async saveDraft(run: ActiveRun) { await this.atomic(async s => {
+  async saveDraft(run: ActiveRun) {
+    let trace: SaveDraftTrace | undefined;
+    try { trace = this.profiler?.start(run); } catch { /* Test telemetry only */ }
+    let failed = true;
+    try { await this.atomic(async s => {
     const rows = await s.db.getAllAsync<{ run_id: string }>('SELECT run_id FROM active_run');
     if (rows.length && rows[0].run_id !== run.id) throw new Error('別のdraftが存在します');
     await s.writeRun(run, 'draft'); await s.db.runAsync('INSERT OR IGNORE INTO active_run(slot,run_id) VALUES(1,?)', run.id);
-  }); await this.saveDiagnostics(run.id,run.diagnostics); }
-  private async saveDiagnostics(id: string, diagnostics: ActiveRun['diagnostics']) {
+    }, trace); trace?.phase('diagnostics_prepare'); await this.saveDiagnostics(run.id,run.diagnostics,trace); failed = false;
+    } finally { if (trace) this.profiler?.finish(run,trace,failed); }
+  }
+  private async saveDiagnostics(id: string, diagnostics: ActiveRun['diagnostics'], trace?: SaveDraftTrace) {
     let bounded = diagnostics;
-    if (diagnostics !== undefined && new TextEncoder().encode(canonical(diagnostics)).byteLength > 4 * 1024 * 1024) {
+    if (diagnostics !== undefined && new TextEncoder().encode(trace ? trace.sync('canonicalMs', () => canonical(diagnostics)) : canonical(diagnostics)).byteLength > 4 * 1024 * 1024) {
       bounded = { entries: [], counts: { SQLITE_DIAGNOSTICS_LIMIT_REACHED: 1 }, processed: diagnostics.processed };
       this.diagnosticWarning = 'Diagnosticsの容量制限に達しました。GPS・走行記録は保持しています';
     }
-    try { await this.atomic(s => s.writePart('run_diagnostics',id,bounded)); }
-    catch (error) { this.diagnosticWarning = `Diagnostics保存失敗。GPS・走行記録は確定済みです: ${String(error)}`; }
+    try { await this.atomic(s => { s.phase('diagnostics_write'); return s.writePart('run_diagnostics',id,bounded); }, trace); }
+    catch (error) { if (trace) trace.diagnosticsFailed = true; this.diagnosticWarning = `Diagnostics保存失敗。GPS・走行記録は確定済みです: ${String(error)}`; }
   }
   getDraft() { return this.atomic(async s => { const rows = await s.db.getAllAsync<{ run_id: string }>('SELECT run_id FROM active_run'); return rows.length ? s.readRun(rows[0].run_id) : null; }); }
   clearDraft() { return this.atomic(async s => {

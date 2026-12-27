@@ -15,6 +15,17 @@ import java.nio.file.Files
 class CompactVoiceTraceTest {
   private lateinit var directory:File
   @Before fun setup(){directory=Files.createTempDirectory("compact-voice-").toFile()}
+  @Test fun performanceKeepsOnlyAllowlistedNumericFields(){
+    val perf=JSONObject().put("schema",1).put("totalMs",7000.25).put("gpsPoints",1000).put("latitude",35.0).put("secret","PRIVATE_SECRET")
+      .put("phases",JSONObject().put("queue",20.5).put("commit",30.0).put("route","PRIVATE_ROUTE"))
+      .put("details",JSONObject().put("hashMs",10.0).put("sqlReadMs",Double.POSITIVE_INFINITY.toString()))
+      .put("context",JSONObject().put("batchReceipts",32).put("rawGpsPoints",64).put("longitude",139.0))
+    val row=CompactVoiceTrace.compact(JSONObject().put("type","SAVE_DRAFT_PERFORMANCE").put("status","COMPLETED")
+      .put("data",JSONObject().put("runId","private-run").put("performance",perf)).toString(),1000)!!
+    val p=row.getJSONObject("performance");assertEquals(7000.25,p.getDouble("totalMs"),0.0)
+    assertEquals(32,p.getJSONObject("context").getInt("batchReceipts"));assertFalse(p.getJSONObject("details").has("sqlReadMs"))
+    assertFalse(row.toString().contains("PRIVATE"));assertFalse(row.toString().contains("latitude"));assertFalse(row.toString().contains("longitude"))
+  }
   private fun payload(id:Int=1,run:String="r",status:String="STARTED")=JSONObject().put("id","notice:$id").put("type","PACE_WARNING").put("status",status)
     .put("message","PRIVATE_SPOKEN_TEXT").put("data",JSONObject().put("runId",run).put("latitude",35.1234567).put("longitude",139.7654321)
       .put("route","PRIVATE_ROUTE").put("cryptoKey","PRIVATE_SECRET").put("generatedAt",id*1000L).put("pacePeriodicSnapshot",JSONObject().put("slot",id).put("startAt",0).put("endAt",id*1000L).put("quality","READY"))).toString()

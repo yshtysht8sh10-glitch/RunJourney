@@ -29,13 +29,14 @@ export async function stampRow(
   kind: StreamKind,
   seq: number,
   payload: string,
+  digest: (text: string) => string = hashText,
 ) {
   await db.runAsync(
     "INSERT OR REPLACE INTO run_row_hash(run_id,kind,seq,hash) VALUES(?,?,?,?)",
     id,
     kind,
     seq,
-    hashText(payload),
+    digest(payload),
   );
 }
 export async function migratePageIndex(db: SqlConnection) {

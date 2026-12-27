@@ -24,5 +24,5 @@ export function deliverActivityLocations<T>(kind: ActivityKind, locations: Locat
     if (!record || record.id !== owner.sessionId || Date.parse(record.startedAt) !== owner.startedAt)
       throw Error(`${kind === 'running' ? 'ランニング' : 'サイクリング'}の保存先所有権が一致しません`);
     return ingest(copied);
-  }, commit);
+  }, commit, copied.length);
 }

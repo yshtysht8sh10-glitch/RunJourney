@@ -57,6 +57,17 @@ internal class CompactVoiceTrace(private val directory:File, private val perRunL
         }
         for(name in listOf("quality","reason"))code(p.optString(name))?.let{out.put(name,it)}
       }
+      if(source.optString("type")=="SAVE_DRAFT_PERFORMANCE")data.optJSONObject("performance")?.takeIf{it.optInt("schema")==1}?.let{p->
+        val clean=JSONObject()
+        fun copyNumbers(from:JSONObject,to:JSONObject,names:List<String>){for(name in names){val v=from.optDouble(name,Double.NaN);if(v.isFinite()&&v>=0&&v<=9007199254740991.0)to.put(name,v)}}
+        copyNumbers(p,clean,listOf("schema","activityCode","sequence","clockOriginWallAt","wallAt","monoAt","totalMs","phaseSumMs","unattributedMs","outcome","skipped","gpsPoints","events","elapsedMs","acceptedGpsTotal","acceptedGpsTotalKnown"))
+        for((section,names) in listOf(
+          "phases" to listOf("setup","queue","initialize","begin","transaction_body","header","recalculate","gps_verify","gps_match","gps_order","events","metadata","operations","header_update","commit","rollback","diagnostics_prepare","diagnostics_write"),
+          "details" to listOf("canonicalMs","hashMs","sqlReadMs","sqlWriteMs","sqlControlMs","sqlReadMsCalls","sqlWriteMsCalls","sqlControlMsCalls","clockFaults"),
+          "context" to listOf("pendingReceipts","unappliedReceipts","batchReceipts","rawGpsPoints")
+        ))p.optJSONObject(section)?.let{values->val result=JSONObject();copyNumbers(values,result,names);clean.put(section,result)}
+        out.put("performance",clean)
+      }
       return out
     }
   }
