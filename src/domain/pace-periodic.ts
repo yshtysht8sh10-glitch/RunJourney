@@ -1,7 +1,7 @@
 import { ActiveRun } from '@/types/run';
 import { paceAnnouncementMessage, validPaceState } from './pace-workout';
 import { spokenDuration } from './voice-guidance';
-import { paceEvidence, PACE_STALE_GPS_MS } from './pace-evidence';
+import { paceEvidence } from './pace-evidence';
 import type { DistancePolicy, PaceValidationPolicy } from './measurement-profile';
 
 /** Speech-only data: never written into the RUN/GPS persistence model. */
@@ -45,13 +45,14 @@ export function pacePeriodicSnapshots(run: ActiveRun, now: number, cursor: PaceP
   const due = Math.floor((now - schedule.startedAt) / schedule.intervalMs);
   if (cursor.acceptedThrough >= due) return [];
   // A wall-clock timer cannot prove that queued GPS has reached a boundary.
-  // Use processed event time for settling; an actual prolonged outage still
-  // produces explicitly stale cumulative values instead of waiting forever.
+  // While received inputs are pending, settle on processed event time. Without
+  // that backlog, retain the existing provider-delay estimates (#93); an
+  // actual outage produces explicitly stale cumulative values.
   const processedAt = [run.detector?.last?.timestamp, run.diagnostics?.counts.GPS_OBS_LAST_TIMESTAMP,
     run.points.reduce((last, p) => Number.isFinite(p.timestamp) && p.timestamp <= now ? Math.max(last, p.timestamp) : last, -Infinity)]
     .filter((at): at is number => at !== undefined && Number.isFinite(at) && at <= now)
     .reduce((last, at) => Math.max(last, at), -Infinity);
-  const evidenceAt = now - processedAt >= PACE_STALE_GPS_MS && !inputPending ? now : processedAt;
+  const evidenceAt = inputPending ? processedAt : now;
   const settledAt = evidenceAt - (run.features?.autoStop ? PACE_BOUNDARY_SETTLE_MS : 0);
   const candidateAt = run.features?.autoStop ? run.detector?.stillSince : undefined;
   // The GPS path calls this frequently. Build cumulative evidence only when a

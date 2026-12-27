@@ -15,7 +15,7 @@ test('a delayed input queue cannot seal a partial boundary using wall time alone
   const r = run(); r.features!.autoStop = true;
   const all = r.points;
   r.points = all.filter(p => p.timestamp <= start + 50000);
-  expect(pacePeriodicSnapshots(r, start + 90000, cursor)).toEqual([]);
+  expect(pacePeriodicSnapshots(r, start + 90000, cursor, undefined, undefined, true)).toEqual([]);
   r.points = all.filter(p => p.timestamp <= start + 75000);
   const first = pacePeriodicSnapshots(r, start + 90000, cursor)[0];
   expect(first.distanceMeters).toBeCloseTo(180, 1);
@@ -100,9 +100,7 @@ test.each(['gap', 'accuracy', 'missing-end', 'reverse', 'spike'] as const)('GPS 
   if (condition === 'missing-end') r.points = r.points.filter(p => p.timestamp < start + 60000);
   if (condition === 'reverse') r.points[5].timestamp = r.points[4].timestamp;
   if (condition === 'spike') r.points[5].latitude += 1;
-  const pending = pacePeriodicSnapshots(r, start + 75000, cursor);
-  if (condition === 'missing-end') { expect(pending).toEqual([]); return; }
-  const snapshot = pending[0];
+  const snapshot = pacePeriodicSnapshots(r, start + 75000, cursor)[0];
   if(condition==='reverse') {
     expect(snapshot.quality).toBe('DATA_INSUFFICIENT');expect(snapshot.cumulativeNumeric).toBe(false);expect(snapshot.distanceMeters).toBeUndefined();
   } else {
