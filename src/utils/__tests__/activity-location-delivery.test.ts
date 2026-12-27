@@ -20,7 +20,7 @@ test.each(['running', 'cycling'] as const)('%s delivery verifies fixed identity 
   const result = deliverActivityLocations(kind, [point], 2000, true, active, ingest);
   point.coords.latitude = 80; release();
   expect(await result).toBe(35); expect(active).toHaveBeenCalledTimes(1);
-  expect(MeasurementSessions.withBufferedInput).toHaveBeenCalledWith(kind, 2000, expect.any(Number), expect.any(Function), undefined);
+  expect(MeasurementSessions.withBufferedInput).toHaveBeenCalledWith(kind, 2000, expect.any(Number), expect.any(Function), undefined, 1);
 });
 test.each([{ id: 'other', startedAt: new Date(1000).toISOString() }, { id: 'fixed', startedAt: new Date(1001).toISOString() }])('wrong ID/start cannot invoke the recorder', async header => {
   const ingest = jest.fn();

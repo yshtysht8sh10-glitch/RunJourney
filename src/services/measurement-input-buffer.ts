@@ -10,6 +10,7 @@ type Port = {
 type Entry = { purpose: MeasurementPurpose; receivedAt: number; bytes: number; submitted: number;
   owner: MeasurementBinding | null; token?: string; acquired: boolean; written: boolean;
   commit?: () => Promise<void>; commitSettled: boolean; applied: boolean;
+  rawGpsPoints?: number;
   reported?: string;
   write(owner: MeasurementBinding): Promise<unknown>; value?: unknown; error?: unknown;
   resolve(value: unknown): void; reject(error: unknown): void };
@@ -26,6 +27,7 @@ export function createMeasurementInputBuffer(port: Port, options: {
   const now = options.now ?? Date.now, pending: Entry[] = [];
   const report = options.report ?? ((reason, count) => console.warn('GPS input retention', { reason, count }));
   let bytes = 0, running = false, timer: ReturnType<typeof setTimeout> | null = null;
+  let activeBatch: { owner: MeasurementBinding; receipts: number; rawGpsPoints?: number } | undefined;
   const closed = new Set<string>();
   const stopping = new Set<MeasurementPurpose>();
   const idle: (() => void)[] = [];
@@ -70,11 +72,13 @@ export function createMeasurementInputBuffer(port: Port, options: {
               catch { break; } // Retain a possibly admitted ticket for normal retry.
               group.push(next);
             }
+            activeBatch = { owner: e.owner!, receipts: group.length,
+              rawGpsPoints: group.every(member => member.rawGpsPoints !== undefined) ? group.reduce((n, member) => n + member.rawGpsPoints!, 0) : undefined };
             try { await e.commit(); }
             catch (error) {
               for (const member of group) member.error ??= error;
               report('WRITE_FAILED', group.length);
-            }
+            } finally { activeBatch = undefined; }
             // Settled is not success: errors reject callers after release. The
             // repository retains its latest RAM/checkpoint for STOP/retry.
             for (const member of group) member.commitSettled = true;
@@ -117,14 +121,14 @@ export function createMeasurementInputBuffer(port: Port, options: {
   }
   return {
     submit<T>(purpose: MeasurementPurpose, owner: MeasurementBinding | null, receivedAt: number, size: number,
-      write: (fixed: MeasurementBinding) => Promise<T>, commit?: () => Promise<void>): Promise<T | null> {
+      write: (fixed: MeasurementBinding) => Promise<T>, commit?: () => Promise<void>, rawGpsPoints?: number): Promise<T | null> {
       if (stopping.has(purpose) || owner && closed.has(key(owner))) { report('STOP_REQUESTED', 1); return Promise.resolve(null); }
       if (!Number.isFinite(receivedAt) || !Number.isFinite(size) || size < 0
         || pending.length >= (options.maxEntries ?? 128) || bytes + size > (options.maxBytes ?? 1048576)) {
         report('CAPACITY_REJECTED', 1); return Promise.reject(Error('GPS保留容量を超えました。診断ログを確認してください'));
       }
       return new Promise<T | null>((resolve, reject) => {
-        pending.push({ purpose, owner, receivedAt, bytes: size, submitted: now(), acquired: false, written: false, commit, commitSettled: false, applied: false,
+        pending.push({ purpose, owner, receivedAt, bytes: size, submitted: now(), acquired: false, written: false, commit, commitSettled: false, applied: false, rawGpsPoints,
           write, resolve: value => resolve(value as T | null), reject }); bytes += size;
         if (!timer) void pump();
       });
@@ -142,6 +146,13 @@ export function createMeasurementInputBuffer(port: Port, options: {
     requestStop(purpose: MeasurementPurpose) { stopping.add(purpose); },
     reopen(owner: MeasurementBinding) { closed.delete(key(owner)); stopping.delete(owner.purpose); },
     get pendingCount() { return pending.length; },
+    performanceContext(purpose: MeasurementPurpose, sessionId: string, startedAt: number): Record<string, number> {
+      const matches = (b: MeasurementBinding) => b.purpose === purpose && b.sessionId === sessionId && b.startedAt === startedAt;
+      const entries = pending.filter(e => e.purpose === purpose && (!e.owner || matches(e.owner)));
+      const batch = activeBatch && matches(activeBatch.owner) ? activeBatch : undefined;
+      return { pendingReceipts: entries.length, unappliedReceipts: entries.filter(e => !e.applied).length,
+        ...(batch ? { batchReceipts: batch.receipts, ...(batch.rawGpsPoints !== undefined ? { rawGpsPoints: batch.rawGpsPoints } : {}) } : {}) };
+    },
     hasUnappliedInput(purpose: MeasurementPurpose, sessionId: string, startedAt: number) {
       return pending.some(e => !e.applied && e.purpose === purpose
         && (!e.owner || e.owner.sessionId === sessionId && e.owner.startedAt === startedAt));

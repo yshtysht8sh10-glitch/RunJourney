@@ -93,8 +93,9 @@ export function createMeasurementSessions(client: Client, inspect: () => Promise
       }
       throw Error('GPS書込みの完了を確認できません。所有権を保持して終了を再試行してください');
     },
-    withBufferedInput: <T>(purpose: MeasurementPurpose, receivedAt: number, bytes: number, write: (owner: MeasurementBinding) => Promise<T>, commit?: () => Promise<void>) =>
-      inputs.submit(purpose, knownOwner, receivedAt, bytes, write, commit),
+    withBufferedInput: <T>(purpose: MeasurementPurpose, receivedAt: number, bytes: number, write: (owner: MeasurementBinding) => Promise<T>, commit?: () => Promise<void>, rawGpsPoints?: number) =>
+      inputs.submit(purpose, knownOwner, receivedAt, bytes, write, commit, rawGpsPoints),
+    performanceContext: (purpose: MeasurementPurpose, sessionId: string, startedAt: number) => inputs.performanceContext(purpose, sessionId, startedAt),
     closeInputs: (owner: MeasurementBinding) => inputs.close(owner),
     hasUnappliedInput: (purpose: MeasurementPurpose, sessionId: string, startedAt: number) => inputs.hasUnappliedInput(purpose, sessionId, startedAt),
     requestInputStop: (purpose: MeasurementPurpose) => inputs.requestStop(purpose),
